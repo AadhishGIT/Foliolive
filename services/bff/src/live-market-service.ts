@@ -172,14 +172,32 @@ export class LiveMarketService {
           const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
           const timeoutId = controller ? setTimeout(() => controller.abort(), 6000) : null;
 
-          const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=1d`;
-          const res = await fetch(url, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (compatible; FolioliveMarketData/1.0)',
-              Accept: 'application/json',
-            },
-            signal: controller ? controller.signal : undefined,
-          });
+          // Try query2 first (more permissive), fallback to query1
+          let res = await fetch(
+            `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=1d`,
+            {
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+                Accept: 'application/json, text/plain, */*',
+              },
+              signal: controller ? controller.signal : undefined,
+            }
+          );
+
+          if (!res.ok) {
+            res = await fetch(
+              `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?interval=1d&range=1d`,
+              {
+                headers: {
+                  'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+                  Accept: 'application/json, text/plain, */*',
+                },
+                signal: controller ? controller.signal : undefined,
+              }
+            );
+          }
 
           if (timeoutId) clearTimeout(timeoutId);
 

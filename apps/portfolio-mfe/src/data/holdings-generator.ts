@@ -174,6 +174,32 @@ const SECTORS: HoldingPosition['sector'][] = [
   'REAL_ESTATE',
 ];
 
+export const PORTFOLIO_SEEDS: Record<string, number> = {
+  port_global_alpha_01: 125,
+  port_macro_hedge_02: 84,
+  port_tech_growth_03: 42,
+};
+
+export function getPortfolioSeed(portfolioId: string): number {
+  if (PORTFOLIO_SEEDS[portfolioId]) return PORTFOLIO_SEEDS[portfolioId];
+  if (portfolioId.includes('02')) return 84;
+  if (portfolioId.includes('03')) return 42;
+  return 125;
+}
+
+export const CORE_BASE_PRICES: Record<string, number> = {
+  AAPL: 343.83,
+  MSFT: 531.01,
+  NVDA: 215.38,
+  GOOGL: 324.89,
+  AMZN: 254.6,
+  JPM: 339.3,
+  LLY: 1288.3,
+  XOM: 182.02,
+  UNH: 407.1,
+  V: 400.6,
+};
+
 /**
  * Generates an institutional portfolio of N positions deterministically.
  */

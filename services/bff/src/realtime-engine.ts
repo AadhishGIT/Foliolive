@@ -115,25 +115,66 @@ export class RealtimeEngine {
     };
     this.portfolios.set(port1.id, port1);
 
-    // 2. Technology Growth Alpha Fund
-    const port2: InMemPortfolio = {
-      id: 'port_tech_alpha_02',
-      name: 'Technology Growth Alpha Fund',
+    // 2. Macro Discretionary Hedge
+    const portMacro: InMemPortfolio = {
+      id: 'port_macro_hedge_02',
+      name: 'Macro Discretionary Hedge',
+      description: 'Global macro strategy focused on rates, equities, and commodities',
+      currency: 'USD',
+      cashBalance: 12500000.0,
+      positions: new Map([
+        ['AAPL', { id: 'pos_02_aapl', symbol: 'AAPL', quantity: 30000, averageCost: 315.0 }],
+        ['MSFT', { id: 'pos_02_msft', symbol: 'MSFT', quantity: 20000, averageCost: 490.0 }],
+        ['XOM', { id: 'pos_02_xom', symbol: 'XOM', quantity: 45000, averageCost: 165.0 }],
+        ['JPM', { id: 'pos_02_jpm', symbol: 'JPM', quantity: 35000, averageCost: 310.0 }],
+        ['BND', { id: 'pos_02_bnd', symbol: 'BND', quantity: 180000, averageCost: 71.0 }],
+        ['TLT', { id: 'pos_02_tlt', symbol: 'TLT', quantity: 120000, averageCost: 81.0 }],
+        ['GLD', { id: 'pos_02_gld', symbol: 'GLD', quantity: 50000, averageCost: 360.0 }],
+        ['USO', { id: 'pos_02_uso', symbol: 'USO', quantity: 40000, averageCost: 155.0 }],
+      ]),
+      riskLimits: [
+        {
+          id: 'lim_macro_01',
+          type: 'VAR_95',
+          threshold: 1800000.0,
+          unit: '$',
+          enabled: true,
+          currentlyBreached: false,
+        },
+        {
+          id: 'lim_macro_02',
+          type: 'CONCENTRATION',
+          threshold: 20.0,
+          unit: '%',
+          enabled: true,
+          currentlyBreached: false,
+        },
+      ],
+      baselineTotalValue: 84100000.0,
+    };
+    this.portfolios.set(portMacro.id, portMacro);
+
+    // 3. Technology Growth Alpha Fund
+    const portTechGrowth: InMemPortfolio = {
+      id: 'port_tech_growth_03',
+      name: 'Tech Growth Alpha',
       description: 'High-conviction active technology equity portfolio',
       currency: 'USD',
-      cashBalance: 2150000.0,
+      cashBalance: 4200000.0,
       positions: new Map([
-        ['AAPL', { id: 'pos_02_aapl', symbol: 'AAPL', quantity: 20000, averageCost: 175.0 }],
-        ['MSFT', { id: 'pos_02_msft', symbol: 'MSFT', quantity: 15000, averageCost: 405.0 }],
-        ['NVDA', { id: 'pos_02_nvda', symbol: 'NVDA', quantity: 40000, averageCost: 115.0 }],
-        ['META', { id: 'pos_02_meta', symbol: 'META', quantity: 18000, averageCost: 465.0 }],
-        ['TSLA', { id: 'pos_02_tsla', symbol: 'TSLA', quantity: 25000, averageCost: 178.0 }],
+        ['AAPL', { id: 'pos_03_aapl', symbol: 'AAPL', quantity: 25000, averageCost: 315.0 }],
+        ['MSFT', { id: 'pos_03_msft', symbol: 'MSFT', quantity: 20000, averageCost: 490.0 }],
+        ['NVDA', { id: 'pos_03_nvda', symbol: 'NVDA', quantity: 50000, averageCost: 195.0 }],
+        ['GOOGL', { id: 'pos_03_googl', symbol: 'GOOGL', quantity: 25000, averageCost: 300.0 }],
+        ['AMZN', { id: 'pos_03_amzn', symbol: 'AMZN', quantity: 25000, averageCost: 235.0 }],
+        ['META', { id: 'pos_03_meta', symbol: 'META', quantity: 15000, averageCost: 580.0 }],
+        ['TSLA', { id: 'pos_03_tsla', symbol: 'TSLA', quantity: 20000, averageCost: 380.0 }],
       ]),
       riskLimits: [
         {
           id: 'lim_05',
           type: 'VAR_95',
-          threshold: 1000000.0,
+          threshold: 1200000.0,
           unit: '$',
           enabled: true,
           currentlyBreached: false,
@@ -147,9 +188,10 @@ export class RealtimeEngine {
           currentlyBreached: false,
         },
       ],
-      baselineTotalValue: 33450000.0,
+      baselineTotalValue: 42800000.0,
     };
-    this.portfolios.set(port2.id, port2);
+    this.portfolios.set(portTechGrowth.id, portTechGrowth);
+    this.portfolios.set('port_tech_alpha_02', portTechGrowth);
 
     // 3. Stress Test Large Portfolio (540 positions)
     const stressPositions = new Map<string, InMemPosition>();
