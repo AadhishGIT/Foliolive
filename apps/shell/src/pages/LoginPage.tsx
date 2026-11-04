@@ -203,7 +203,7 @@ export function LoginPage() {
               <Button
                 type="submit"
                 variant="default"
-                className="w-full mt-2 font-medium"
+                className="w-full mt-2 font-medium text-white bg-blue-600 hover:bg-blue-700"
                 isLoading={isLoading}
               >
                 Sign In <ArrowRight className="w-4 h-4 ml-1.5" />
@@ -225,7 +225,10 @@ export function LoginPage() {
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span className="font-semibold">PM Demo</span>
-                <Badge variant="success" className="text-[9px] px-1 py-0 ml-1">
+                <Badge
+                  variant="success"
+                  className="text-[9px] px-1 py-0 ml-1 font-semibold text-emerald-950 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/60"
+                >
                   Write
                 </Badge>
               </Button>
@@ -239,7 +242,10 @@ export function LoginPage() {
               >
                 <UserCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                 <span className="font-semibold">Viewer Demo</span>
-                <Badge variant="outline" className="text-[9px] px-1 py-0 ml-1">
+                <Badge
+                  variant="outline"
+                  className="text-[9px] px-1 py-0 ml-1 font-semibold text-slate-900 dark:text-slate-200 bg-slate-100 dark:bg-slate-800"
+                >
                   Read
                 </Badge>
               </Button>

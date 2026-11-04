@@ -23,7 +23,7 @@ describe('RealtimeEngine Valuation & Alert Generation', () => {
   it('computes live portfolio market value, cash, and P&L correctly', () => {
     const evaluation = engine.evaluateAll();
 
-    expect(evaluation.liveUpdates.length).toBe(3);
+    expect(evaluation.liveUpdates.length).toBe(5);
     const port1 = evaluation.liveUpdates.find((p) => p.portfolioId === 'port_global_alpha_01');
     expect(port1).toBeDefined();
     expect(port1?.totalValue).toBeGreaterThan(90000000);

@@ -20,6 +20,12 @@ test.describe('Automated Accessibility Audits across Themes (WCAG 2.1 AA)', () =
       await page.goto('/login');
       await expect(page.getByRole('heading', { name: 'Foliolive Analytics' })).toBeVisible();
 
+      if (theme === 'dark') {
+        await expect(page.locator('html')).toHaveClass(/dark/);
+      } else {
+        await expect(page.locator('html')).not.toHaveClass(/dark/);
+      }
+
       const scanResults = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
         .analyze();

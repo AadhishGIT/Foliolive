@@ -38,7 +38,19 @@ export function ThemeProvider({
     return defaultTheme;
   });
 
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>('dark');
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => {
+    if (typeof window === 'undefined') return defaultTheme === 'light' ? 'light' : 'dark';
+    try {
+      const stored = localStorage.getItem(storageKey);
+      if (stored === 'light' || stored === 'dark') return stored;
+      if (stored === 'system') {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+    } catch {
+      // localStorage may fail in restricted sandboxes
+    }
+    return defaultTheme === 'light' ? 'light' : 'dark';
+  });
 
   useEffect(() => {
     const root = document.documentElement;

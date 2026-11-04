@@ -19,6 +19,28 @@ describe('Holdings Generator & Financial Math', () => {
     }
   });
 
+  it('validates zero synthetic SYN tickers and ensures 100% real ticker symbols', () => {
+    const holdings = generateHoldings(500, 42);
+
+    // Zero positions should have SYN prefix
+    const synHoldings = holdings.filter((h) => h.symbol.startsWith('SYN'));
+    expect(synHoldings.length).toBe(0);
+
+    // All 500 positions must have distinct unique tickers
+    const uniqueSymbols = new Set(holdings.map((h) => h.symbol));
+    expect(uniqueSymbols.size).toBe(500);
+
+    // Check prominent real tickers exist in the generated portfolio
+    expect(uniqueSymbols.has('AAPL')).toBe(true);
+    expect(uniqueSymbols.has('MSFT')).toBe(true);
+    expect(uniqueSymbols.has('NVDA')).toBe(true);
+    expect(uniqueSymbols.has('COST')).toBe(true);
+    expect(uniqueSymbols.has('PLTR')).toBe(true);
+    expect(uniqueSymbols.has('BND')).toBe(true);
+    expect(uniqueSymbols.has('GLD')).toBe(true);
+    expect(uniqueSymbols.has('SPY')).toBe(true);
+  });
+
   it('validates financial math integrity on all positions', () => {
     const holdings = generateHoldings(500, 42);
 
@@ -44,14 +66,20 @@ describe('Holdings Generator & Financial Math', () => {
     expect(sumWeights).toBeLessThan(100.2);
   });
 
-  it('demonstrates sub-100ms generation for 10,000 stress testing rows', () => {
+  it('demonstrates sub-100ms generation for 10,000 stress testing rows with tranche notation', () => {
     const startTime = performance.now();
     const stressHoldings = generateHoldings(10000, 9999);
     const elapsedMs = performance.now() - startTime;
 
     expect(stressHoldings.length).toBe(10000);
-    // Real measurement: generating 10,000 institutional positions in memory must complete comfortably under 500ms even under test concurrency
     expect(elapsedMs).toBeLessThan(500);
+
+    // Zero SYN positions in stress holdings
+    expect(stressHoldings.some((h) => h.symbol.startsWith('SYN'))).toBe(false);
+
+    // Rows beyond catalog size use institutional tranche notation (e.g. AAPL-T02)
+    const trancheHoldings = stressHoldings.filter((h) => h.symbol.includes('-T'));
+    expect(trancheHoldings.length).toBeGreaterThan(0);
   });
 
   it('ensures broad sector and asset class coverage', () => {
@@ -63,7 +91,13 @@ describe('Holdings Generator & Financial Math', () => {
     expect(sectors.has('TECHNOLOGY')).toBe(true);
     expect(sectors.has('FINANCIALS')).toBe(true);
     expect(sectors.has('HEALTHCARE')).toBe(true);
+    expect(sectors.has('CONSUMER_DISCRETIONARY')).toBe(true);
+    expect(sectors.has('CONSUMER_STAPLES')).toBe(true);
     expect(sectors.has('ENERGY')).toBe(true);
+    expect(sectors.has('INDUSTRIALS')).toBe(true);
+    expect(sectors.has('UTILITIES')).toBe(true);
+    expect(sectors.has('MATERIALS')).toBe(true);
+    expect(sectors.has('REAL_ESTATE')).toBe(true);
 
     expect(assetClasses.has('EQUITY')).toBe(true);
     expect(assetClasses.has('FIXED_INCOME')).toBe(true);

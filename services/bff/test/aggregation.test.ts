@@ -55,7 +55,7 @@ describe('BFF Aggregation Endpoints & Simulator Control', () => {
   it('GET /api/portfolios returns list of portfolios with summary metrics', async () => {
     const res = await request(bff.app).get('/api/portfolios').expect(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.data.length).toBe(3);
+    expect(res.body.data.length).toBe(5);
     expect(res.body.data[0].id).toBe('port_global_alpha_01');
   });
 

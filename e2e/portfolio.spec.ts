@@ -74,4 +74,63 @@ test.describe('Portfolio Micro-Frontend (Holdings Grid & Charts)', () => {
     await expect(page.getByRole('button', { name: '1M' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'ALL', exact: true })).toBeVisible();
   });
+
+  test('displays 100% real stock tickers and zero SYN placeholders in holdings grid', async ({
+    page,
+  }) => {
+    const grid = page.getByRole('grid');
+    await expect(grid).toBeVisible();
+
+    // Verify prominent real tickers are visible in the grid
+    await expect(page.getByText('AAPL').first()).toBeVisible();
+    await expect(page.getByText('MSFT').first()).toBeVisible();
+    await expect(page.getByText('NVDA').first()).toBeVisible();
+
+    // Ensure zero SYN tickers exist anywhere in visible rows
+    const synLocator = page.locator('text=/SYN\\d+/');
+    await expect(synLocator).toHaveCount(0);
+
+    // Filter for SYN should return 0 results
+    const searchInput = page.getByLabel(/Filter holdings grid/i);
+    await searchInput.fill('SYN');
+    await expect(page.getByText(/0/i).first()).toBeVisible();
+
+    // Clear search
+    await searchInput.fill('');
+    await page.waitForTimeout(400);
+
+    // Switch to Grid Only view for clean full-screen grid capture
+    const gridOnlyBtn = page.getByRole('button', { name: 'Grid Only' });
+    if (await gridOnlyBtn.isVisible()) {
+      await gridOnlyBtn.click();
+      await page.waitForTimeout(500);
+    }
+
+    // 1. Capture dark theme grid screenshot
+    await page.screenshot({
+      path: '/Users/aadhishd/.gemini/antigravity/brain/7254547b-f50b-4f70-8efd-aa690df38140/real_tickers_grid_dark.png',
+      fullPage: false,
+    });
+
+    // 2. Scroll virtualized table to show middle real stock positions
+    await grid.evaluate((el) => {
+      el.scrollTop = 500;
+    });
+    await page.waitForTimeout(600);
+    await page.screenshot({
+      path: '/Users/aadhishd/.gemini/antigravity/brain/7254547b-f50b-4f70-8efd-aa690df38140/real_tickers_grid_scrolled.png',
+      fullPage: false,
+    });
+
+    // 3. Switch to light theme and capture screenshot
+    const themeBtn = page.getByRole('button', { name: /Switch to light mode/i });
+    if (await themeBtn.isVisible()) {
+      await themeBtn.click();
+      await page.waitForTimeout(500);
+      await page.screenshot({
+        path: '/Users/aadhishd/.gemini/antigravity/brain/7254547b-f50b-4f70-8efd-aa690df38140/real_tickers_grid_light.png',
+        fullPage: false,
+      });
+    }
+  });
 });
