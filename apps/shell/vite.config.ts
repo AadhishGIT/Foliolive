@@ -4,32 +4,12 @@ import { federation } from '@module-federation/vite';
 
 export default defineConfig(({ command, mode }) => {
   const isBuild = command === 'build' || mode === 'production';
-  const isProdDeployment = !!(
-    process.env.VERCEL ||
-    process.env.AWS_DEPLOYMENT ||
-    process.env.CI_DEPLOY
-  );
   const portfolioUrl =
-    process.env.VITE_PORTFOLIO_MFE_URL ||
-    (isProdDeployment
-      ? '/portfolio-mfe'
-      : isBuild
-        ? 'http://localhost:3001/portfolio-mfe'
-        : 'http://localhost:3001');
+    process.env.VITE_PORTFOLIO_MFE_URL || (isBuild ? '/portfolio-mfe' : 'http://localhost:3001');
   const riskUrl =
-    process.env.VITE_RISK_MFE_URL ||
-    (isProdDeployment
-      ? '/risk-mfe'
-      : isBuild
-        ? 'http://localhost:3002/risk-mfe'
-        : 'http://localhost:3002');
+    process.env.VITE_RISK_MFE_URL || (isBuild ? '/risk-mfe' : 'http://localhost:3002');
   const alertsUrl =
-    process.env.VITE_ALERTS_MFE_URL ||
-    (isProdDeployment
-      ? '/alerts-mfe'
-      : isBuild
-        ? 'http://localhost:3003/alerts-mfe'
-        : 'http://localhost:3003');
+    process.env.VITE_ALERTS_MFE_URL || (isBuild ? '/alerts-mfe' : 'http://localhost:3003');
 
   return {
     plugins: [
@@ -62,10 +42,38 @@ export default defineConfig(({ command, mode }) => {
     server: {
       port: Number(process.env.PORT || 3100),
       strictPort: true,
+      proxy: {
+        '/portfolio-mfe': {
+          target: 'http://localhost:3001',
+          changeOrigin: true,
+        },
+        '/risk-mfe': {
+          target: 'http://localhost:3002',
+          changeOrigin: true,
+        },
+        '/alerts-mfe': {
+          target: 'http://localhost:3003',
+          changeOrigin: true,
+        },
+      },
     },
     preview: {
       port: Number(process.env.PORT || 3100),
       strictPort: true,
+      proxy: {
+        '/portfolio-mfe': {
+          target: 'http://localhost:3001',
+          changeOrigin: true,
+        },
+        '/risk-mfe': {
+          target: 'http://localhost:3002',
+          changeOrigin: true,
+        },
+        '/alerts-mfe': {
+          target: 'http://localhost:3003',
+          changeOrigin: true,
+        },
+      },
     },
     build: {
       target: 'chrome89',
