@@ -182,7 +182,9 @@ resource "aws_instance" "backend" {
               CADDYEOF
 
               # 6. Create Production Docker Compose Configuration
-              cat <<COMPOSEEOF > /opt/foliolive/docker-compose.yml
+              # Note: Quoted 'COMPOSEEOF' prevents bash from expanding empty ${POSTGRES_*} vars;
+              # Docker Compose reads them at runtime from /opt/foliolive/.env.
+              cat <<'COMPOSEEOF' > /opt/foliolive/docker-compose.yml
               services:
                 postgres:
                   image: postgres:16-alpine
