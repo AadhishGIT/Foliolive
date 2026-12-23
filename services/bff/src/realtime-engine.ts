@@ -506,9 +506,12 @@ export class RealtimeEngine {
       totalPortMarketValue += pos.quantity * price;
     }
 
+    const instMap = new Map(this.simulator.getInstrumentConfigs().map((c) => [c.symbol, c]));
+
     for (const pos of port.positions.values()) {
       const price = this.simulator.getPrice(pos.symbol);
       const tick = this.simulator.getLastTick(pos.symbol);
+      const inst = instMap.get(pos.symbol);
       const prevClose = tick?.previousClose || price;
       const marketValue = pos.quantity * price;
       const costBasis = pos.quantity * pos.averageCost;
@@ -521,9 +524,9 @@ export class RealtimeEngine {
         id: pos.id,
         portfolioId,
         symbol: pos.symbol,
-        name: pos.symbol,
-        assetClass: 'EQUITY',
-        sector: 'TECHNOLOGY',
+        name: inst?.name || pos.symbol,
+        assetClass: (inst?.assetClass || 'EQUITY') as Holding['assetClass'],
+        sector: (inst?.sector || 'TECHNOLOGY') as Holding['sector'],
         quantity: pos.quantity,
         averageEntryPrice: pos.averageCost,
         currentPrice: price,
@@ -532,7 +535,7 @@ export class RealtimeEngine {
         unrealizedPnLPercent: Number(unrealizedPnLPercent.toFixed(2)),
         dailyPnL: Number(dailyPnL.toFixed(2)),
         weightPercent: Number((weight * 100).toFixed(2)),
-        currency: 'USD',
+        currency: inst?.currency || 'USD',
         updatedAt: new Date().toISOString(),
       });
     }

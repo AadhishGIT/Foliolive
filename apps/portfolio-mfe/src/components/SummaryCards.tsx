@@ -6,7 +6,7 @@ export interface SummaryCardsProps {
   cashBalance?: number;
 }
 
-export function SummaryCards({ holdings, cashBalance = 8_420_000 }: SummaryCardsProps) {
+export function SummaryCards({ holdings, cashBalance = 0 }: SummaryCardsProps) {
   const totalMarketValue = holdings.reduce((sum, h) => sum + h.marketValue, 0);
   const totalUnrealizedPnL = holdings.reduce((sum, h) => sum + h.unrealizedPnL, 0);
   const totalCostBasis = totalMarketValue - totalUnrealizedPnL || 1;

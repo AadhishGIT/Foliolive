@@ -2,6 +2,7 @@ import { useRef, useState, useMemo, useEffect } from 'react';
 import * as d3 from 'd3';
 import { Card, CardHeader, CardTitle, CardContent, Button } from '@foliolive/ui';
 import { TrendingUp, ZoomIn } from 'lucide-react';
+import { getGlobalMfeBus } from '@foliolive/shared-types';
 
 export interface PnLPoint {
   date: Date;
@@ -12,55 +13,65 @@ export interface PnLPoint {
 }
 
 export interface PnLTimeSeriesChartProps {
-  initialAUM?: number;
+  portfolioId?: string;
 }
 
-// Generate realistic daily historical portfolio P&L data for 250 trading days (~1 year)
-function generateHistoricalPnL(initialAUM = 125_430_800): PnLPoint[] {
-  const points: PnLPoint[] = [];
-  const days = 250;
-  let runningPnL = 0;
-  const now = new Date();
-
-  // Deterministic seed
-  let seed = 12345;
-  const rnd = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  for (let i = days; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
-    // Skip weekends
-    if (d.getDay() === 0 || d.getDay() === 6) continue;
-
-    const dailyReturn = (rnd() - 0.48) * 0.015; // slight positive drift
-    const dailyPnL = initialAUM * dailyReturn;
-    runningPnL += dailyPnL;
-
-    points.push({
-      date: d,
-      dateStr: d.toISOString().split('T')[0] ?? '',
-      cumulativePnL: Math.round(runningPnL),
-      dailyPnL: Math.round(dailyPnL),
-      totalAUM: Math.round(initialAUM + runningPnL),
-    });
-  }
-
-  return points;
-}
-
-export function PnLTimeSeriesChart({ initialAUM = 125_430_800 }: PnLTimeSeriesChartProps) {
+export function PnLTimeSeriesChart({
+  portfolioId = 'port_global_alpha_01',
+}: PnLTimeSeriesChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dimensions, setDimensions] = useState({ width: 680, height: 280 });
   const [hoveredPoint, setHoveredPoint] = useState<PnLPoint | null>(null);
+  const [fullData, setFullData] = useState<PnLPoint[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [windowRange, setWindowRange] = useState<[number, number]>([0, 0]);
 
-  const fullData = useMemo(() => generateHistoricalPnL(initialAUM), [initialAUM]);
-  const [windowRange, setWindowRange] = useState<[number, number]>([0, fullData.length - 1]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const token = getGlobalMfeBus().getState().token;
+    const headers: HeadersInit = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const fetchHistory = async () => {
+      setIsLoading(true);
+      try {
+        const res = await fetch(
+          `/api/portfolios/${encodeURIComponent(portfolioId)}/pnl-history?days=250`,
+          { headers, signal: controller.signal }
+        );
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json.success && Array.isArray(json.data)) {
+          const parsed: PnLPoint[] = json.data.map(
+            (p: {
+              dateStr: string;
+              cumulativePnL: number;
+              dailyPnL: number;
+              totalAUM: number;
+            }) => ({
+              ...p,
+              date: new Date(p.dateStr),
+            })
+          );
+          setFullData(parsed);
+          setWindowRange([0, Math.max(0, parsed.length - 1)]);
+        }
+      } catch {
+        // Ignore abort errors
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    void fetchHistory();
+    return () => controller.abort();
+  }, [portfolioId]);
 
   // Windowed data slice
   const visibleData = useMemo(() => {
+    if (fullData.length === 0) return [];
     return fullData.slice(windowRange[0], windowRange[1] + 1);
   }, [fullData, windowRange]);
 
@@ -129,15 +140,32 @@ export function PnLTimeSeriesChart({ initialAUM = 125_430_800 }: PnLTimeSeriesCh
 
   // Time preset buttons
   const applyPreset = (days: number) => {
+    if (fullData.length === 0) return;
     if (days >= fullData.length) {
       setWindowRange([0, fullData.length - 1]);
     } else {
-      setWindowRange([fullData.length - days, fullData.length - 1]);
+      setWindowRange([Math.max(0, fullData.length - days), fullData.length - 1]);
     }
   };
 
   const currentPnL = visibleData[visibleData.length - 1]?.cumulativePnL || 0;
   const isPositive = currentPnL >= 0;
+
+  if (isLoading && fullData.length === 0) {
+    return (
+      <Card className="h-full flex flex-col justify-between">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-emerald-400" />
+            Cumulative P&L Over Time (D3 Brush & Zoom)
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="flex items-center justify-center h-[280px] text-xs font-mono text-slate-500 dark:text-slate-400">
+          Loading historical P&L series...
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Card className="h-full flex flex-col justify-between">

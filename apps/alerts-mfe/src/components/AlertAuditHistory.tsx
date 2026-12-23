@@ -13,56 +13,23 @@ export interface AuditRecord {
   outcome: 'RECOVERED_NATURAL' | 'ACKNOWLEDGED_PM' | 'PORTFOLIO_REBALANCED';
 }
 
-const DEFAULT_AUDIT_LOGS: AuditRecord[] = [
-  {
-    id: 'aud_01',
-    portfolioId: 'port_global_alpha_01',
-    policyName: 'Tech Sector Exposure Cap',
-    triggeredAt: '2026-10-14 09:42:15',
-    resolvedAt: '2026-10-14 10:15:30',
-    peakValue: '40.8%',
-    limitThreshold: '40.0%',
-    outcome: 'PORTFOLIO_REBALANCED',
-  },
-  {
-    id: 'aud_02',
-    portfolioId: 'port_global_alpha_01',
-    policyName: 'NVDA Single Asset Cap',
-    triggeredAt: '2026-10-14 11:05:00',
-    resolvedAt: '2026-10-14 11:35:12',
-    peakValue: '15.4%',
-    limitThreshold: '15.0%',
-    outcome: 'ACKNOWLEDGED_PM',
-  },
-  {
-    id: 'aud_03',
-    portfolioId: 'port_macro_hedge_02',
-    policyName: 'Max Daily Drawdown Stop',
-    triggeredAt: '2026-10-13 14:22:10',
-    resolvedAt: '2026-10-13 15:45:00',
-    peakValue: '-3.8%',
-    limitThreshold: '-3.5%',
-    outcome: 'RECOVERED_NATURAL',
-  },
-  {
-    id: 'aud_04',
-    portfolioId: 'port_tech_growth_03',
-    policyName: 'Parametric VaR 95% Ceiling',
-    triggeredAt: '2026-10-12 10:10:45',
-    resolvedAt: '2026-10-12 12:00:20',
-    peakValue: '$1,250,000',
-    limitThreshold: '$1,200,000',
-    outcome: 'ACKNOWLEDGED_PM',
-  },
-];
+export interface AlertAuditHistoryProps {
+  logs?: AuditRecord[];
+  portfolios?: Array<{ id: string; name: string }>;
+}
 
-export function AlertAuditHistory() {
+export function AlertAuditHistory({ logs = [], portfolios = [] }: AlertAuditHistoryProps) {
   const [filterPortfolio, setFilterPortfolio] = useState<string>('ALL');
 
-  const filteredLogs = DEFAULT_AUDIT_LOGS.filter((log) => {
+  const filteredLogs = logs.filter((log) => {
     if (filterPortfolio !== 'ALL' && log.portfolioId !== filterPortfolio) return false;
     return true;
   });
+
+  const portfolioOptions =
+    portfolios.length > 0
+      ? portfolios
+      : Array.from(new Set(logs.map((l) => l.portfolioId))).map((id) => ({ id, name: id }));
 
   return (
     <Card>
@@ -89,9 +56,11 @@ export function AlertAuditHistory() {
               className="bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-200 rounded px-2.5 py-1 font-mono focus:outline-none"
             >
               <option value="ALL">All Portfolios</option>
-              <option value="port_global_alpha_01">Global Alpha</option>
-              <option value="port_macro_hedge_02">Macro Hedge</option>
-              <option value="port_tech_growth_03">Tech Growth</option>
+              {portfolioOptions.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -112,41 +81,52 @@ export function AlertAuditHistory() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
-              {filteredLogs.map((log) => (
-                <tr
-                  key={log.id}
-                  className="hover:bg-slate-100/60 dark:hover:bg-slate-900/40 transition-colors"
-                >
-                  <td className="p-3 text-slate-700 dark:text-slate-300">{log.triggeredAt}</td>
-                  <td className="p-3 text-slate-600 dark:text-slate-400">{log.resolvedAt}</td>
-                  <td className="p-3 text-slate-900 dark:text-white font-semibold">
-                    {log.portfolioId}
-                  </td>
-                  <td className="p-3 text-slate-700 dark:text-slate-300 font-sans">
-                    {log.policyName}
-                  </td>
-                  <td className="p-3 text-right text-rose-700 dark:text-rose-400 font-bold">
-                    {log.peakValue}
-                  </td>
-                  <td className="p-3 text-right text-slate-600 dark:text-slate-400">
-                    {log.limitThreshold}
-                  </td>
-                  <td className="p-3 text-center">
-                    <Badge
-                      variant={
-                        log.outcome === 'PORTFOLIO_REBALANCED'
-                          ? 'success'
-                          : log.outcome === 'ACKNOWLEDGED_PM'
-                            ? 'default'
-                            : 'warning'
-                      }
-                      className="text-[10px]"
-                    >
-                      {log.outcome.replace(/_/g, ' ')}
-                    </Badge>
+              {filteredLogs.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="p-6 text-center text-slate-500 dark:text-slate-400 font-sans"
+                  >
+                    No historical breach records found for the selected filter.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filteredLogs.map((log) => (
+                  <tr
+                    key={log.id}
+                    className="hover:bg-slate-100/60 dark:hover:bg-slate-900/40 transition-colors"
+                  >
+                    <td className="p-3 text-slate-700 dark:text-slate-300">{log.triggeredAt}</td>
+                    <td className="p-3 text-slate-600 dark:text-slate-400">{log.resolvedAt}</td>
+                    <td className="p-3 text-slate-900 dark:text-white font-semibold">
+                      {log.portfolioId}
+                    </td>
+                    <td className="p-3 text-slate-700 dark:text-slate-300 font-sans">
+                      {log.policyName}
+                    </td>
+                    <td className="p-3 text-right text-rose-700 dark:text-rose-400 font-bold">
+                      {log.peakValue}
+                    </td>
+                    <td className="p-3 text-right text-slate-600 dark:text-slate-400">
+                      {log.limitThreshold}
+                    </td>
+                    <td className="p-3 text-center">
+                      <Badge
+                        variant={
+                          log.outcome === 'PORTFOLIO_REBALANCED'
+                            ? 'success'
+                            : log.outcome === 'ACKNOWLEDGED_PM'
+                              ? 'default'
+                              : 'warning'
+                        }
+                        className="text-[10px]"
+                      >
+                        {log.outcome.replace(/_/g, ' ')}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

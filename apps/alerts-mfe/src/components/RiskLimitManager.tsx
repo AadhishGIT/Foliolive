@@ -29,55 +29,28 @@ export interface RiskLimitRule {
   status: 'NORMAL' | 'NEAR_THRESHOLD' | 'BREACHED';
 }
 
-const INITIAL_RULES: RiskLimitRule[] = [
-  {
-    id: 'lim_01',
-    name: 'Tech Sector Exposure Cap',
-    type: 'MAX_SECTOR_EXPOSURE',
-    target: 'TECHNOLOGY',
-    threshold: 40.0,
-    unit: '%',
-    currentValue: 34.2,
-    status: 'NORMAL',
-  },
-  {
-    id: 'lim_02',
-    name: 'Single Asset Concentration Limit',
-    type: 'MAX_ASSET_CONCENTRATION',
-    target: 'SINGLE_ASSET',
-    threshold: 15.0,
-    unit: '%',
-    currentValue: 11.7,
-    status: 'NEAR_THRESHOLD',
-  },
-  {
-    id: 'lim_03',
-    name: 'Parametric VaR 95% Ceiling',
-    type: 'VAR_95_THRESHOLD',
-    target: 'PORTFOLIO_VAR',
-    threshold: 2_500_000,
-    unit: '$',
-    currentValue: 1_840_250,
-    status: 'NORMAL',
-  },
-  {
-    id: 'lim_04',
-    name: 'Max Daily Drawdown Stop',
-    type: 'MAX_DRAWDOWN',
-    target: 'PORTFOLIO_DRAWDOWN',
-    threshold: 3.5,
-    unit: '%',
-    currentValue: 1.1,
-    status: 'NORMAL',
-  },
-];
-
 export interface RiskLimitManagerProps {
   userRole?: UserRole;
+  rules?: RiskLimitRule[];
+  onCreateRule?: (
+    rule: Omit<RiskLimitRule, 'id' | 'currentValue' | 'status'>
+  ) => void | Promise<void>;
+  onUpdateRule?: (
+    id: string,
+    rule: Partial<Pick<RiskLimitRule, 'name' | 'type' | 'target' | 'threshold'>>
+  ) => void | Promise<void>;
+  onDeleteRule?: (id: string) => void | Promise<void>;
 }
 
-export function RiskLimitManager({ userRole = 'ROLE_PM' }: RiskLimitManagerProps) {
-  const [rules, setRules] = useState<RiskLimitRule[]>(INITIAL_RULES);
+export function RiskLimitManager({
+  userRole = 'ROLE_PM',
+  rules: controlledRules,
+  onCreateRule,
+  onUpdateRule,
+  onDeleteRule,
+}: RiskLimitManagerProps) {
+  const [internalRules, setInternalRules] = useState<RiskLimitRule[]>([]);
+  const rules = controlledRules ?? internalRules;
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RiskLimitRule | null>(null);
 
@@ -114,7 +87,11 @@ export function RiskLimitManager({ userRole = 'ROLE_PM' }: RiskLimitManagerProps
 
   const handleDelete = (id: string) => {
     if (!isPm) return;
-    setRules((prev) => prev.filter((r) => r.id !== id));
+    if (onDeleteRule) {
+      void onDeleteRule(id);
+    } else {
+      setInternalRules((prev) => prev.filter((r) => r.id !== id));
+    }
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -132,38 +109,57 @@ export function RiskLimitManager({ userRole = 'ROLE_PM' }: RiskLimitManagerProps
     const unit = formType === 'VAR_95_THRESHOLD' ? '$' : '%';
 
     if (editingRule) {
-      setRules((prev) =>
-        prev.map((r) =>
-          r.id === editingRule.id
-            ? {
-                ...r,
-                name: formName,
-                type: formType,
-                target: formTarget,
-                threshold: thresholdNum,
-                unit,
-                status:
-                  r.currentValue >= thresholdNum
-                    ? 'BREACHED'
-                    : r.currentValue >= thresholdNum * 0.8
-                      ? 'NEAR_THRESHOLD'
-                      : 'NORMAL',
-              }
-            : r
-        )
-      );
+      if (onUpdateRule) {
+        void onUpdateRule(editingRule.id, {
+          name: formName,
+          type: formType,
+          target: formTarget,
+          threshold: thresholdNum,
+        });
+      } else {
+        setInternalRules((prev) =>
+          prev.map((r) =>
+            r.id === editingRule.id
+              ? {
+                  ...r,
+                  name: formName,
+                  type: formType,
+                  target: formTarget,
+                  threshold: thresholdNum,
+                  unit,
+                  status:
+                    r.currentValue >= thresholdNum
+                      ? 'BREACHED'
+                      : r.currentValue >= thresholdNum * 0.8
+                        ? 'NEAR_THRESHOLD'
+                        : 'NORMAL',
+                }
+              : r
+          )
+        );
+      }
     } else {
-      const newRule: RiskLimitRule = {
-        id: `lim_${Date.now()}`,
-        name: formName,
-        type: formType,
-        target: formTarget,
-        threshold: thresholdNum,
-        unit,
-        currentValue: 0,
-        status: 'NORMAL',
-      };
-      setRules((prev) => [...prev, newRule]);
+      if (onCreateRule) {
+        void onCreateRule({
+          name: formName,
+          type: formType,
+          target: formTarget,
+          threshold: thresholdNum,
+          unit,
+        });
+      } else {
+        const newRule: RiskLimitRule = {
+          id: `lim_${Date.now()}`,
+          name: formName,
+          type: formType,
+          target: formTarget,
+          threshold: thresholdNum,
+          unit,
+          currentValue: 0,
+          status: 'NORMAL',
+        };
+        setInternalRules((prev) => [...prev, newRule]);
+      }
     }
 
     setIsDialogOpen(false);

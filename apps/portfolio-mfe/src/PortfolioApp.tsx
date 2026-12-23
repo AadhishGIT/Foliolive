@@ -1,12 +1,7 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { Card, CardHeader, CardTitle, CardContent, Badge, Button } from '@foliolive/ui';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { Card, CardHeader, CardTitle, CardContent, Badge, Button, Banner } from '@foliolive/ui';
 import { Briefcase, Zap, Layers, RefreshCw } from 'lucide-react';
-import {
-  generateHoldings,
-  getPortfolioSeed,
-  CORE_BASE_PRICES,
-  type HoldingPosition,
-} from './data/holdings-generator';
+import { CORE_BASE_PRICES, type HoldingPosition } from './data/holdings-generator';
 import { VirtualizedGrid } from './components/VirtualizedGrid';
 import { SectorAllocationChart } from './components/SectorAllocationChart';
 import { PnLTimeSeriesChart } from './components/PnLTimeSeriesChart';
@@ -28,9 +23,10 @@ export function PortfolioApp({
 }: PortfolioAppProps) {
   const [currentPortfolioId, setCurrentPortfolioId] = useState(portfolioId);
   const [isStressMode, setIsStressMode] = useState(false);
-  const [holdings, setHoldings] = useState<HoldingPosition[]>(() =>
-    generateHoldings(500, getPortfolioSeed(portfolioId))
-  );
+  const [holdings, setHoldings] = useState<HoldingPosition[]>([]);
+  const [cashBalance, setCashBalance] = useState<number>(0);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [updatedTickSymbols, setUpdatedTickSymbols] = useState<Set<string>>(new Set());
   const [selectedPosition, setSelectedPosition] = useState<HoldingPosition | null>(null);
   const [activeTab, setActiveTab] = useState<'all' | 'grid' | 'charts'>('all');
@@ -40,28 +36,82 @@ export function PortfolioApp({
     holdingsRef.current = holdings;
   }, [holdings]);
 
+  const abortControllerRef = useRef<AbortController | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const animationFrameRef = useRef<number | null>(null);
   const pendingUpdatesRef = useRef<Map<string, { price: number; change: number }>>(new Map());
 
-  const loadPortfolioHoldings = useCallback((targetPortId: string, stress: boolean) => {
-    const seed = getPortfolioSeed(targetPortId);
-    setHoldings(generateHoldings(stress ? 10000 : 500, stress ? 9999 : seed));
-  }, []);
+  const loadPortfolioHoldings = useCallback(
+    async (targetPortId: string, stress: boolean, seedOverride?: number) => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      setIsLoading(true);
+      setLoadError(null);
+
+      try {
+        const count = stress ? 10000 : 500;
+        const params = new URLSearchParams({ count: String(count) });
+        if (seedOverride !== undefined) {
+          params.set('seed', String(seedOverride));
+        }
+
+        const token = getGlobalMfeBus().getState().token;
+        const headers: HeadersInit = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const res = await fetch(
+          `/api/portfolios/${encodeURIComponent(targetPortId)}/holdings?${params.toString()}`,
+          { headers, signal: controller.signal }
+        );
+
+        if (!res.ok) {
+          throw new Error(`Failed to fetch holdings (${res.status})`);
+        }
+
+        const json = await res.json();
+        if (!json.success || !json.data) {
+          throw new Error(json.error?.message || 'Invalid portfolio holdings response');
+        }
+
+        if (!controller.signal.aborted) {
+          setHoldings(json.data.holdings || []);
+          setCashBalance(Number(json.data.cashBalance) || 0);
+        }
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        const msg = err instanceof Error ? err.message : 'Unable to load portfolio holdings';
+        setLoadError(msg);
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    },
+    []
+  );
 
   // Handle switching between Normal (500 rows) and Stress (10,000 rows)
   const toggleStressMode = () => {
     setIsStressMode((prev) => {
       const next = !prev;
-      loadPortfolioHoldings(currentPortfolioId, next);
+      void loadPortfolioHoldings(currentPortfolioId, next);
       return next;
     });
   };
 
-  // Re-generate deterministically if portfolioId changes
+  // Load dynamic holdings from BFF when portfolioId or stress mode changes
   useEffect(() => {
     setCurrentPortfolioId(portfolioId);
-    loadPortfolioHoldings(portfolioId, isStressMode);
+    void loadPortfolioHoldings(portfolioId, isStressMode);
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
   }, [portfolioId, isStressMode, loadPortfolioHoldings]);
 
   // Flush batched price updates on requestAnimationFrame to maintain 60 FPS
@@ -82,7 +132,6 @@ export function PortfolioApp({
           symbolsToFlash.add(h.symbol);
           let newMarkPrice = tick.price;
 
-          // Guardrail against decayed or corrupt tick values (e.g. from an un-anchored backend instance)
           const basePrice = CORE_BASE_PRICES[h.symbol] || h.entryPrice;
           if (newMarkPrice < basePrice * 0.7 || newMarkPrice > basePrice * 1.3) {
             newMarkPrice = Number(
@@ -93,9 +142,11 @@ export function PortfolioApp({
           const marketValue = +(h.quantity * newMarkPrice).toFixed(2);
           const costBasis = +(h.quantity * h.entryPrice).toFixed(2);
           const unrealizedPnL = +(marketValue - costBasis).toFixed(2);
-          const unrealizedPnLPercent = +((unrealizedPnL / costBasis) * 100).toFixed(2);
+          const unrealizedPnLPercent =
+            costBasis > 0 ? +((unrealizedPnL / costBasis) * 100).toFixed(2) : 0;
           const dailyChange = +(newMarkPrice - h.prevClose).toFixed(2);
-          const dailyChangePercent = +((dailyChange / h.prevClose) * 100).toFixed(2);
+          const dailyChangePercent =
+            h.prevClose > 0 ? +((dailyChange / h.prevClose) * 100).toFixed(2) : 0;
 
           return {
             ...h,
@@ -124,13 +175,13 @@ export function PortfolioApp({
     }, 700);
   }, []);
 
-  // Subscribe to Cross-MFE Event Bus for real-time market batches
+  // Subscribe to Cross-MFE Event Bus for real-time market batches from BFF WebSocket
   useEffect(() => {
     const bus = getGlobalMfeBus();
 
     const unsubPortfolio = bus.subscribe('PORTFOLIO_CHANGED', (payload) => {
       setCurrentPortfolioId(payload.portfolioId);
-      loadPortfolioHoldings(payload.portfolioId, isStressMode);
+      void loadPortfolioHoldings(payload.portfolioId, isStressMode);
     });
 
     const unsubBatch = bus.subscribe('REALTIME_BATCH', (batch: BatchUpdatePayload) => {
@@ -148,59 +199,17 @@ export function PortfolioApp({
     });
 
     const unsubLive = bus.subscribe('PORTFOLIO_LIVE_UPDATE', (_update: LivePortfolioUpdate) => {
-      // Portfolio live update received
+      // Live portfolio updates are consumed by the Shell header dropdown
     });
-
-    // Standalone fallback: If not connected to a live BFF stream, simulate gentle market ticks
-    let mockTickInterval: ReturnType<typeof setInterval> | null = null;
-    if (isStandalone || bus.getState().connectionStatus !== 'CONNECTED') {
-      const coreSymbols = [
-        'AAPL',
-        'MSFT',
-        'NVDA',
-        'GOOGL',
-        'AMZN',
-        'JPM',
-        'LLY',
-        'XOM',
-        'UNH',
-        'V',
-      ];
-      mockTickInterval = setInterval(() => {
-        const sym = coreSymbols[Math.floor(Math.random() * coreSymbols.length)];
-        if (!sym) return;
-        const currentHold = holdingsRef.current.find((h) => h.symbol === sym);
-        if (currentHold) {
-          const delta = (Math.random() - 0.49) * 0.8;
-          let nextPrice = +(currentHold.markPrice + delta).toFixed(2);
-          const basePrice = CORE_BASE_PRICES[sym] || currentHold.entryPrice;
-          if (nextPrice < basePrice * 0.85 || nextPrice > basePrice * 1.15) {
-            nextPrice = basePrice;
-          }
-          pendingUpdatesRef.current.set(sym, { price: nextPrice, change: delta });
-          if (!animationFrameRef.current) {
-            animationFrameRef.current = requestAnimationFrame(() => {
-              animationFrameRef.current = null;
-              flushUpdates();
-            });
-          }
-        }
-      }, 500);
-    }
 
     return () => {
       unsubPortfolio();
       unsubBatch();
       unsubLive();
-      if (mockTickInterval) clearInterval(mockTickInterval);
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
     };
-  }, [isStandalone, flushUpdates, isStressMode, loadPortfolioHoldings]);
-
-  const totalAUM = useMemo(() => {
-    return holdings.reduce((sum, h) => sum + h.marketValue, 0) + 8_420_000;
-  }, [holdings]);
+  }, [flushUpdates, isStressMode, loadPortfolioHoldings]);
 
   return (
     <div className="space-y-6">
@@ -286,8 +295,23 @@ export function PortfolioApp({
         </div>
       </div>
 
+      {loadError && (
+        <Banner variant="error" title="Failed to Load Portfolio Data">
+          <div className="flex items-center justify-between gap-4 text-xs">
+            <span>{loadError}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void loadPortfolioHoldings(currentPortfolioId, isStressMode)}
+            >
+              Retry
+            </Button>
+          </div>
+        </Banner>
+      )}
+
       {/* Summary P&L Cards */}
-      <SummaryCards holdings={holdings} />
+      <SummaryCards holdings={holdings} cashBalance={cashBalance} />
 
       {/* D3 Charts Section */}
       {(activeTab === 'all' || activeTab === 'charts') && (
@@ -296,7 +320,7 @@ export function PortfolioApp({
             <SectorAllocationChart holdings={holdings} />
           </div>
           <div className="lg:col-span-8">
-            <PnLTimeSeriesChart initialAUM={totalAUM} />
+            <PnLTimeSeriesChart portfolioId={currentPortfolioId} />
           </div>
         </div>
       )}
@@ -320,24 +344,28 @@ export function PortfolioApp({
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() =>
-                    setHoldings(generateHoldings(isStressMode ? 10000 : 500, Date.now()))
-                  }
+                  onClick={() => void loadPortfolioHoldings(currentPortfolioId, isStressMode)}
                   className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white p-1"
-                  aria-label="Refresh seed data"
+                  aria-label="Refresh portfolio holdings from API"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
                 </Button>
               </div>
             </div>
           </CardHeader>
           <CardContent>
-            <VirtualizedGrid
-              holdings={holdings}
-              updatedTickSymbols={updatedTickSymbols}
-              onSelectPosition={(pos) => setSelectedPosition(pos)}
-              isStressMode={isStressMode}
-            />
+            {isLoading && holdings.length === 0 ? (
+              <div className="flex items-center justify-center h-[360px] text-xs font-mono text-slate-500 dark:text-slate-400">
+                Loading live portfolio holdings from BFF API...
+              </div>
+            ) : (
+              <VirtualizedGrid
+                holdings={holdings}
+                updatedTickSymbols={updatedTickSymbols}
+                onSelectPosition={(pos) => setSelectedPosition(pos)}
+                isStressMode={isStressMode}
+              />
+            )}
           </CardContent>
         </Card>
       )}

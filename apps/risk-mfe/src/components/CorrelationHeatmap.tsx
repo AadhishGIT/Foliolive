@@ -2,18 +2,10 @@ import { useRef, useState, useEffect } from 'react';
 import { Card, CardHeader, CardTitle, CardContent } from '@foliolive/ui';
 import { Activity } from 'lucide-react';
 
-const SECTORS_SHORT = ['TECH', 'FIN', 'HC', 'CD', 'ENR', 'IND', 'UTIL'];
-
-// Realistic correlation matrix between sectors
-const CORRELATION_MATRIX = [
-  [1.0, 0.58, 0.42, 0.72, 0.15, 0.65, 0.08], // TECH
-  [0.58, 1.0, 0.48, 0.62, 0.45, 0.74, 0.28], // FIN
-  [0.42, 0.48, 1.0, 0.38, 0.12, 0.52, 0.44], // HC
-  [0.72, 0.62, 0.38, 1.0, 0.22, 0.68, 0.14], // CD
-  [0.15, 0.45, 0.12, 0.22, 1.0, 0.55, 0.32], // ENR
-  [0.65, 0.74, 0.52, 0.68, 0.55, 1.0, 0.35], // IND
-  [0.08, 0.28, 0.44, 0.14, 0.32, 0.35, 1.0], // UTIL
-];
+export interface CorrelationHeatmapProps {
+  sectors?: string[];
+  matrix?: number[][];
+}
 
 // Helper to determine accessible cell background based on correlation
 function getCorrelationColor(val: number): string {
@@ -25,7 +17,7 @@ function getCorrelationColor(val: number): string {
   return 'rgba(16, 185, 129, 0.7)'; // Negative - emerald hedge
 }
 
-export function CorrelationHeatmap() {
+export function CorrelationHeatmap({ sectors = [], matrix = [] }: CorrelationHeatmapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dimensions, setDimensions] = useState({ width: 380, height: 300 });
   const [focusedCell, setFocusedCell] = useState<{
@@ -49,7 +41,7 @@ export function CorrelationHeatmap() {
     return () => observer.disconnect();
   }, []);
 
-  const n = SECTORS_SHORT.length;
+  const n = Math.max(1, sectors.length);
   const margin = { top: 35, right: 15, bottom: 15, left: 45 };
   const matrixSize = Math.min(
     dimensions.width - margin.left - margin.right,
@@ -85,7 +77,7 @@ export function CorrelationHeatmap() {
           >
             <g transform={`translate(${margin.left}, ${margin.top})`}>
               {/* Column Headers at top */}
-              {SECTORS_SHORT.map((col, cIdx) => (
+              {sectors.map((col, cIdx) => (
                 <text
                   key={col}
                   x={cIdx * cellSize + cellSize / 2}
@@ -98,7 +90,7 @@ export function CorrelationHeatmap() {
               ))}
 
               {/* Matrix Grid */}
-              {SECTORS_SHORT.map((rowName, rIdx) => (
+              {sectors.map((rowName, rIdx) => (
                 <g key={rowName}>
                   {/* Row Header at left */}
                   <text
@@ -112,8 +104,8 @@ export function CorrelationHeatmap() {
                   </text>
 
                   {/* Row Cells */}
-                  {SECTORS_SHORT.map((colName, cIdx) => {
-                    const val = CORRELATION_MATRIX[rIdx]?.[cIdx] ?? 0;
+                  {sectors.map((colName, cIdx) => {
+                    const val = matrix[rIdx]?.[cIdx] ?? 0;
                     const isDiagonal = rIdx === cIdx;
                     const isFocused = focusedCell?.row === rowName && focusedCell?.col === colName;
 
@@ -187,7 +179,7 @@ export function CorrelationHeatmap() {
           <thead>
             <tr>
               <th scope="col">Sector</th>
-              {SECTORS_SHORT.map((s) => (
+              {sectors.map((s) => (
                 <th key={s} scope="col">
                   {s}
                 </th>
@@ -195,11 +187,11 @@ export function CorrelationHeatmap() {
             </tr>
           </thead>
           <tbody>
-            {SECTORS_SHORT.map((row, rIdx) => (
+            {sectors.map((row, rIdx) => (
               <tr key={row}>
                 <th scope="row">{row}</th>
-                {SECTORS_SHORT.map((_col, cIdx) => (
-                  <td key={cIdx}>{(CORRELATION_MATRIX[rIdx]?.[cIdx] ?? 0).toFixed(2)}</td>
+                {sectors.map((_col, cIdx) => (
+                  <td key={cIdx}>{(matrix[rIdx]?.[cIdx] ?? 0).toFixed(2)}</td>
                 ))}
               </tr>
             ))}

@@ -1,9 +1,26 @@
 import { Router, type Request, type Response } from 'express';
+import { z } from 'zod';
 import { SimulatorControlSchema } from '@foliolive/shared-types';
 import type { MarketSimulator, Sector } from '../simulator';
 import type { RealtimeEngine } from '../realtime-engine';
 import type { LiveMarketService } from '../live-market-service';
+import { DynamicPortfolioService } from '../portfolio-service';
 import { logger } from '../logger';
+
+const RuleInputSchema = z.object({
+  portfolioId: z.string().optional(),
+  name: z.string().min(1),
+  type: z.enum([
+    'MAX_SECTOR_EXPOSURE',
+    'MAX_ASSET_CONCENTRATION',
+    'VAR_95_THRESHOLD',
+    'MAX_DRAWDOWN',
+  ]),
+  target: z.string().min(1).default('PORTFOLIO'),
+  threshold: z.number().positive(),
+});
+
+const RuleUpdateSchema = RuleInputSchema.partial();
 
 export function createApiRouter(
   simulator: MarketSimulator,
@@ -11,6 +28,7 @@ export function createApiRouter(
   liveMarketService?: LiveMarketService
 ): Router {
   const router = Router();
+  const portfolioService = new DynamicPortfolioService(simulator, realtimeEngine);
 
   /**
    * GET /api/portfolio-overview/:id
@@ -61,8 +79,16 @@ export function createApiRouter(
    * Lists all available portfolios with live summary metrics.
    */
   router.get('/portfolios', (_req: Request, res: Response) => {
+    const seenIds = new Set<string>();
     const portfolios = realtimeEngine.getAllPortfolios().map((p) => {
       const summary = realtimeEngine.getPortfolioSummary(p.id);
+      const isDuplicate = seenIds.has(p.id);
+      seenIds.add(p.id);
+      const isPrimary =
+        !isDuplicate &&
+        (p.id === 'port_global_alpha_01' ||
+          p.id === 'port_macro_hedge_02' ||
+          p.id === 'port_tech_growth_03');
       return {
         id: p.id,
         name: p.name,
@@ -72,12 +98,60 @@ export function createApiRouter(
         dailyPnL: summary?.dailyPnL || 0,
         dailyPnLPercent: summary?.dailyPnLPercent || 0,
         holdingsCount: p.positions.size,
+        isPrimary,
       };
     });
 
     res.json({
       success: true,
       data: portfolios,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * GET /api/portfolios/:id/holdings?count=500&seed=...
+   * Returns full expanded holdings matrix anchored to live market prices.
+   */
+  router.get('/portfolios/:id/holdings', (req: Request, res: Response) => {
+    const portfolioId = req.params.id as string;
+    const count = Number(req.query.count) || 500;
+    const seedParam = req.query.seed ? Number(req.query.seed) : undefined;
+    const seed = seedParam && Number.isFinite(seedParam) ? seedParam : undefined;
+
+    const result = portfolioService.getExpandedHoldings(portfolioId, count, seed);
+    res.json({
+      success: true,
+      data: result,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * GET /api/portfolios/:id/pnl-history?days=250
+   * Returns historical daily P&L time series anchored to live portfolio AUM.
+   */
+  router.get('/portfolios/:id/pnl-history', (req: Request, res: Response) => {
+    const portfolioId = req.params.id as string;
+    const days = Number(req.query.days) || 250;
+    const points = portfolioService.getPnLHistory(portfolioId, days);
+    res.json({
+      success: true,
+      data: points,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * GET /api/risk/:id
+   * Returns complete dynamic risk analytics computed from actual portfolio holdings.
+   */
+  router.get('/risk/:id', (req: Request, res: Response) => {
+    const portfolioId = req.params.id as string;
+    const analytics = portfolioService.getRiskAnalytics(portfolioId);
+    res.json({
+      success: true,
+      data: analytics,
       timestamp: new Date().toISOString(),
     });
   });
@@ -117,15 +191,162 @@ export function createApiRouter(
 
   /**
    * GET /api/alerts
-   * Returns active risk alerts, optionally filtered by ?portfolioId=...
+   * Returns live surveillance alerts feed, optionally filtered by ?portfolioId=...
    */
   router.get('/alerts', (req: Request, res: Response) => {
     const portfolioId = req.query.portfolioId as string | undefined;
-    const alerts = realtimeEngine.getActiveAlerts(portfolioId);
+    const alerts = portfolioService.getAlertsFeed(portfolioId);
 
     res.json({
       success: true,
       data: alerts,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * POST /api/alerts/acknowledge-all
+   */
+  router.post('/alerts/acknowledge-all', (req: Request, res: Response) => {
+    const portfolioId = (req.body?.portfolioId || req.query.portfolioId) as string | undefined;
+    const acknowledgedBy = (req.body?.acknowledgedBy as string) || 'Lead PM';
+    const alerts = portfolioService.acknowledgeAllAlerts(portfolioId, acknowledgedBy);
+
+    res.json({
+      success: true,
+      data: alerts,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * POST /api/alerts/:id/acknowledge
+   */
+  router.post('/alerts/:id/acknowledge', (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    const acknowledgedBy = (req.body?.acknowledgedBy as string) || 'Lead PM';
+    const alert = portfolioService.acknowledgeAlert(id, acknowledgedBy);
+
+    if (!alert) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'ALERT_NOT_FOUND', message: `Alert ${id} not found` },
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      data: alert,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * GET /api/alerts/rules?portfolioId=...
+   */
+  router.get('/alerts/rules', (req: Request, res: Response) => {
+    const portfolioId = req.query.portfolioId as string | undefined;
+    const rules = portfolioService.getRules(portfolioId);
+    res.json({
+      success: true,
+      data: rules,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * POST /api/alerts/rules
+   */
+  router.post('/alerts/rules', (req: Request, res: Response) => {
+    const parseResult = RuleInputSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: parseResult.error.errors.map((e) => e.message).join(', '),
+        },
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const rule = portfolioService.createRule(parseResult.data);
+    res.status(201).json({
+      success: true,
+      data: rule,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * PUT /api/alerts/rules/:id
+   */
+  router.put('/alerts/rules/:id', (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    const parseResult = RuleUpdateSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: parseResult.error.errors.map((e) => e.message).join(', '),
+        },
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const rule = portfolioService.updateRule(id, parseResult.data);
+    if (!rule) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'RULE_NOT_FOUND', message: `Rule ${id} not found` },
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      data: rule,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * DELETE /api/alerts/rules/:id
+   */
+  router.delete('/alerts/rules/:id', (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    const deleted = portfolioService.deleteRule(id);
+    if (!deleted) {
+      res.status(404).json({
+        success: false,
+        error: { code: 'RULE_NOT_FOUND', message: `Rule ${id} not found` },
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      data: { id, deleted: true },
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  /**
+   * GET /api/alerts/audit?portfolioId=...
+   */
+  router.get('/alerts/audit', (req: Request, res: Response) => {
+    const portfolioId = req.query.portfolioId as string | undefined;
+    const logs = portfolioService.getAuditLogs(portfolioId);
+    res.json({
+      success: true,
+      data: logs,
       timestamp: new Date().toISOString(),
     });
   });

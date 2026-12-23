@@ -17,15 +17,16 @@ export interface VaRMetricsCardsProps {
 }
 
 export function VaRMetricsCards({
-  portfolioAUM = 125_430_800,
-  parametricVaR95 = 1_840_250,
-  historicalVaR99 = 2_610_000,
-  expectedShortfall95 = 2_420_000,
-  portfolioBeta = 1.08,
+  portfolioAUM = 1,
+  parametricVaR95 = 0,
+  historicalVaR99 = 0,
+  expectedShortfall95 = 0,
+  portfolioBeta = 0,
 }: VaRMetricsCardsProps) {
-  const pVaRPercent = (parametricVaR95 / portfolioAUM) * 100;
-  const hVaRPercent = (historicalVaR99 / portfolioAUM) * 100;
-  const esPercent = (expectedShortfall95 / portfolioAUM) * 100;
+  const safeAUM = portfolioAUM > 0 ? portfolioAUM : 1;
+  const pVaRPercent = (parametricVaR95 / safeAUM) * 100;
+  const hVaRPercent = (historicalVaR99 / safeAUM) * 100;
+  const esPercent = (expectedShortfall95 / safeAUM) * 100;
 
   // Thresholds
   const pVaRThreshold = 2.5; // 2.5% max limit

@@ -3,26 +3,17 @@ import * as d3 from 'd3';
 import { Card, CardHeader, CardTitle, CardContent } from '@foliolive/ui';
 import { PieChart } from 'lucide-react';
 
-interface AssetWeight {
+export interface AssetWeight {
   symbol: string;
   name: string;
   weight: number;
 }
 
-const TOP_HOLDINGS: AssetWeight[] = [
-  { symbol: 'MSFT', name: 'Microsoft Corp.', weight: 11.7 },
-  { symbol: 'NVDA', name: 'NVIDIA Corp.', weight: 8.0 },
-  { symbol: 'AAPL', name: 'Apple Inc.', weight: 7.4 },
-  { symbol: 'AMZN', name: 'Amazon.com Inc.', weight: 6.5 },
-  { symbol: 'GOOGL', name: 'Alphabet Inc.', weight: 5.6 },
-  { symbol: 'JPM', name: 'JPMorgan Chase & Co.', weight: 4.7 },
-  { symbol: 'LLY', name: 'Eli Lilly and Co.', weight: 4.2 },
-  { symbol: 'XOM', name: 'Exxon Mobil Corp.', weight: 3.8 },
-  { symbol: 'V', name: 'Visa Inc.', weight: 3.5 },
-  { symbol: 'UNH', name: 'UnitedHealth Group', weight: 3.2 },
-];
+export interface ConcentrationChartProps {
+  topHoldings?: AssetWeight[];
+}
 
-export function ConcentrationChart() {
+export function ConcentrationChart({ topHoldings = [] }: ConcentrationChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dimensions, setDimensions] = useState({ width: 440, height: 260 });
   const [hoveredAsset, setHoveredAsset] = useState<AssetWeight | null>(null);
@@ -48,16 +39,19 @@ export function ConcentrationChart() {
   const chartWidth = Math.max(dimensions.width - margin.left - margin.right, 180);
   const chartHeight = Math.max(dimensions.height - margin.top - margin.bottom, 150);
 
-  const top5Total = useMemo(() => TOP_HOLDINGS.slice(0, 5).reduce((s, a) => s + a.weight, 0), []);
+  const top5Total = useMemo(
+    () => topHoldings.slice(0, 5).reduce((s, a) => s + a.weight, 0),
+    [topHoldings]
+  );
 
   // Scales
   const yScale = useMemo(() => {
     return d3
       .scaleBand()
-      .domain(TOP_HOLDINGS.map((d) => d.symbol))
+      .domain(topHoldings.map((d) => d.symbol))
       .range([0, chartHeight])
       .padding(0.25);
-  }, [chartHeight]);
+  }, [topHoldings, chartHeight]);
 
   const xScale = useMemo(() => {
     return d3
@@ -112,7 +106,7 @@ export function ConcentrationChart() {
               </text>
 
               {/* Horizontal Bars */}
-              {TOP_HOLDINGS.map((asset) => {
+              {topHoldings.map((asset) => {
                 const y = yScale(asset.symbol) || 0;
                 const barH = yScale.bandwidth();
                 const barW = xScale(asset.weight);
@@ -187,7 +181,7 @@ export function ConcentrationChart() {
             </tr>
           </thead>
           <tbody>
-            {TOP_HOLDINGS.map((a) => (
+            {topHoldings.map((a) => (
               <tr key={a.symbol}>
                 <td>{a.symbol}</td>
                 <td>{a.name}</td>

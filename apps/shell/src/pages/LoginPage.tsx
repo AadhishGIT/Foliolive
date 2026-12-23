@@ -41,11 +41,7 @@ export function LoginPage() {
     setIsLoading(true);
     setErrorMessage(null);
 
-    const defaultBffUrl =
-      typeof window !== 'undefined' && window.location.port !== '3100'
-        ? ''
-        : 'http://localhost:4000';
-    const bffUrl = import.meta.env.VITE_BFF_HTTP_URL || defaultBffUrl;
+    const bffUrl = import.meta.env.VITE_BFF_HTTP_URL || '';
 
     try {
       const response = await fetch(`${bffUrl}/auth/login`, {

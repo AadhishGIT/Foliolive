@@ -17,7 +17,7 @@ test.describe('Alerts & Risk Surveillance Micro-Frontend', () => {
     await expect(
       page.getByRole('heading', { name: /Live Breach Stream & Alert Feed/i })
     ).toBeVisible();
-    await expect(page.getByText(/2 Active Alerts/i)).toBeVisible();
+    await expect(page.getByText(/\d+ Active Alerts/i)).toBeVisible();
   });
 
   test('filters alerts by status and severity tabs', async ({ page }) => {

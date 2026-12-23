@@ -12,107 +12,21 @@ export interface ExposureItem {
   color: string;
 }
 
-const DEFAULT_SECTOR_EXPOSURES: ExposureItem[] = [
-  {
-    name: 'Technology',
-    portfolioWeight: 34.2,
-    benchmarkWeight: 28.5,
-    limitCap: 40.0,
-    patternId: 'pat-stripes',
-    color: '#3b82f6',
-  },
-  {
-    name: 'Financials',
-    portfolioWeight: 18.5,
-    benchmarkWeight: 14.2,
-    limitCap: 25.0,
-    patternId: 'pat-dots',
-    color: '#10b981',
-  },
-  {
-    name: 'Healthcare',
-    portfolioWeight: 15.1,
-    benchmarkWeight: 12.8,
-    limitCap: 20.0,
-    patternId: 'pat-cross',
-    color: '#8b5cf6',
-  },
-  {
-    name: 'Cons. Disc.',
-    portfolioWeight: 12.4,
-    benchmarkWeight: 10.5,
-    limitCap: 20.0,
-    patternId: 'pat-diag',
-    color: '#f59e0b',
-  },
-  {
-    name: 'Energy',
-    portfolioWeight: 7.8,
-    benchmarkWeight: 6.2,
-    limitCap: 15.0,
-    patternId: 'pat-grid',
-    color: '#06b6d4',
-  },
-  {
-    name: 'Industrials',
-    portfolioWeight: 6.5,
-    benchmarkWeight: 8.8,
-    limitCap: 15.0,
-    patternId: 'pat-vert',
-    color: '#f97316',
-  },
-  {
-    name: 'Utilities',
-    portfolioWeight: 5.5,
-    benchmarkWeight: 3.5,
-    limitCap: 10.0,
-    patternId: 'pat-checker',
-    color: '#14b8a6',
-  },
-];
+export interface ExposureBarChartProps {
+  sectorExposures?: ExposureItem[];
+  assetClassExposures?: ExposureItem[];
+}
 
-const DEFAULT_ASSET_CLASS_EXPOSURES: ExposureItem[] = [
-  {
-    name: 'Equities',
-    portfolioWeight: 78.5,
-    benchmarkWeight: 75.0,
-    limitCap: 85.0,
-    patternId: 'pat-stripes',
-    color: '#3b82f6',
-  },
-  {
-    name: 'Fixed Income',
-    portfolioWeight: 14.8,
-    benchmarkWeight: 20.0,
-    limitCap: 30.0,
-    patternId: 'pat-dots',
-    color: '#10b981',
-  },
-  {
-    name: 'Commodities',
-    portfolioWeight: 4.2,
-    benchmarkWeight: 3.0,
-    limitCap: 10.0,
-    patternId: 'pat-cross',
-    color: '#f59e0b',
-  },
-  {
-    name: 'Cash / Deriv.',
-    portfolioWeight: 2.5,
-    benchmarkWeight: 2.0,
-    limitCap: 10.0,
-    patternId: 'pat-diag',
-    color: '#8b5cf6',
-  },
-];
-
-export function ExposureBarChart() {
+export function ExposureBarChart({
+  sectorExposures = [],
+  assetClassExposures = [],
+}: ExposureBarChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewMode, setViewMode] = useState<'sector' | 'assetClass'>('sector');
   const [dimensions, setDimensions] = useState({ width: 480, height: 260 });
   const [hoveredItem, setHoveredItem] = useState<ExposureItem | null>(null);
 
-  const data = viewMode === 'sector' ? DEFAULT_SECTOR_EXPOSURES : DEFAULT_ASSET_CLASS_EXPOSURES;
+  const data = viewMode === 'sector' ? sectorExposures : assetClassExposures;
 
   // Resize observer
   useEffect(() => {
@@ -135,7 +49,6 @@ export function ExposureBarChart() {
   const chartWidth = Math.max(dimensions.width - margin.left - margin.right, 200);
   const chartHeight = Math.max(dimensions.height - margin.top - margin.bottom, 120);
 
-  // Scales
   const xScale = useMemo(() => {
     return d3
       .scaleBand()
@@ -160,22 +73,26 @@ export function ExposureBarChart() {
             <BarChart3 className="w-4 h-4 text-blue-400" />
             Exposure vs Policy Limit (D3 Bars)
           </CardTitle>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded p-0.5">
             <Button
-              variant={viewMode === 'sector' ? 'default' : 'outline'}
+              variant={viewMode === 'sector' ? 'default' : 'ghost'}
               size="sm"
               onClick={() => setViewMode('sector')}
-              className="text-[11px] px-2 py-0.5 h-6"
+              className={`text-[10px] h-6 px-2 ${
+                viewMode === 'sector' ? '' : 'text-slate-700 dark:text-slate-300'
+              }`}
             >
-              Sectors
+              Sector
             </Button>
             <Button
-              variant={viewMode === 'assetClass' ? 'default' : 'outline'}
+              variant={viewMode === 'assetClass' ? 'default' : 'ghost'}
               size="sm"
               onClick={() => setViewMode('assetClass')}
-              className="text-[11px] px-2 py-0.5 h-6"
+              className={`text-[10px] h-6 px-2 ${
+                viewMode === 'assetClass' ? '' : 'text-slate-700 dark:text-slate-300'
+              }`}
             >
-              Asset Classes
+              Asset Class
             </Button>
           </div>
         </div>
@@ -187,97 +104,85 @@ export function ExposureBarChart() {
             width={dimensions.width}
             height={dimensions.height}
             viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
-            role="graphics-document"
-            aria-label={`${viewMode === 'sector' ? 'Sector' : 'Asset Class'} exposure bar chart with policy limits`}
+            role="img"
+            aria-label="Sector exposure bar chart with policy limits"
             className="overflow-visible select-none"
           >
             <defs>
               <pattern
                 id="pat-stripes"
-                width="6"
-                height="6"
-                patternTransform="rotate(45 0 0)"
+                width="8"
+                height="8"
                 patternUnits="userSpaceOnUse"
+                patternTransform="rotate(45)"
               >
-                <line
-                  x1="0"
-                  y1="0"
-                  x2="0"
-                  y2="6"
-                  stroke="#ffffff"
-                  strokeWidth="1.5"
-                  strokeOpacity="0.25"
-                />
+                <rect width="8" height="8" fill="#3b82f6" />
+                <line x1="0" y1="0" x2="0" y2="8" stroke="rgba(255,255,255,0.2)" strokeWidth="2" />
               </pattern>
               <pattern id="pat-dots" width="6" height="6" patternUnits="userSpaceOnUse">
-                <circle cx="3" cy="3" r="1.2" fill="#ffffff" fillOpacity="0.3" />
+                <rect width="6" height="6" fill="#10b981" />
+                <circle cx="3" cy="3" r="1.2" fill="rgba(255,255,255,0.3)" />
               </pattern>
               <pattern id="pat-cross" width="6" height="6" patternUnits="userSpaceOnUse">
-                <path
-                  d="M 0 0 L 6 6 M 6 0 L 0 6"
-                  stroke="#ffffff"
-                  strokeWidth="1"
-                  strokeOpacity="0.25"
-                />
+                <rect width="6" height="6" fill="#8b5cf6" />
+                <path d="M0,0 L6,6 M6,0 L0,6" stroke="rgba(255,255,255,0.2)" strokeWidth="1" />
               </pattern>
-              <pattern
-                id="pat-diag"
-                width="6"
-                height="6"
-                patternTransform="rotate(-45 0 0)"
-                patternUnits="userSpaceOnUse"
-              >
-                <line
-                  x1="0"
-                  y1="0"
-                  x2="0"
-                  y2="6"
-                  stroke="#ffffff"
-                  strokeWidth="1.5"
-                  strokeOpacity="0.25"
-                />
+              <pattern id="pat-diag" width="6" height="6" patternUnits="userSpaceOnUse">
+                <rect width="6" height="6" fill="#f59e0b" />
+                <path d="M0,6 L6,0" stroke="rgba(255,255,255,0.25)" strokeWidth="1.5" />
               </pattern>
-              <pattern id="pat-grid" width="6" height="6" patternUnits="userSpaceOnUse">
-                <rect
-                  x="0"
-                  y="0"
-                  width="6"
-                  height="6"
-                  fill="none"
-                  stroke="#ffffff"
-                  strokeWidth="1"
-                  strokeOpacity="0.25"
-                />
+              <pattern id="pat-grid" width="8" height="8" patternUnits="userSpaceOnUse">
+                <rect width="8" height="8" fill="#06b6d4" />
+                <path d="M0,4 L8,4 M4,0 L4,8" stroke="rgba(255,255,255,0.25)" strokeWidth="1" />
               </pattern>
               <pattern id="pat-vert" width="6" height="6" patternUnits="userSpaceOnUse">
+                <rect width="6" height="6" fill="#f97316" />
                 <line
                   x1="3"
                   y1="0"
                   x2="3"
                   y2="6"
-                  stroke="#ffffff"
+                  stroke="rgba(255,255,255,0.25)"
                   strokeWidth="1.5"
-                  strokeOpacity="0.25"
                 />
               </pattern>
               <pattern id="pat-checker" width="6" height="6" patternUnits="userSpaceOnUse">
-                <rect x="0" y="0" width="3" height="3" fill="#ffffff" fillOpacity="0.25" />
-                <rect x="3" y="3" width="3" height="3" fill="#ffffff" fillOpacity="0.25" />
+                <rect width="6" height="6" fill="#14b8a6" />
+                <rect width="3" height="3" fill="rgba(255,255,255,0.2)" />
+                <rect x="3" y="3" width="3" height="3" fill="rgba(255,255,255,0.2)" />
+              </pattern>
+              <pattern id="pat-waves" width="8" height="8" patternUnits="userSpaceOnUse">
+                <rect width="8" height="8" fill="#ec4899" />
+                <path
+                  d="M0,4 Q2,2 4,4 T8,4"
+                  fill="none"
+                  stroke="rgba(255,255,255,0.25)"
+                  strokeWidth="1.2"
+                />
               </pattern>
             </defs>
 
             <g transform={`translate(${margin.left}, ${margin.top})`}>
-              {/* Y Grid lines */}
-              {yScale.ticks(4).map((tick) => (
-                <g key={tick} transform={`translate(0, ${yScale(tick)})`}>
-                  <line x1={0} y1={0} x2={chartWidth} y2={0} stroke="#1e293b" strokeWidth={1} />
+              {/* Horizontal Grid Lines */}
+              {yScale.ticks(5).map((t) => (
+                <g key={t} transform={`translate(0, ${yScale(t)})`}>
+                  <line
+                    x1={0}
+                    y1={0}
+                    x2={chartWidth}
+                    y2={0}
+                    stroke="#334155"
+                    strokeDasharray="2,2"
+                    strokeOpacity={0.35}
+                  />
                   <text
                     x={-8}
+                    y={0}
                     dy="0.32em"
                     textAnchor="end"
-                    className="text-[10px] font-mono fill-slate-500"
+                    className="text-[10px] font-mono fill-slate-400"
                   >
-                    {tick}%
+                    {t}%
                   </text>
                 </g>
               ))}
@@ -285,69 +190,56 @@ export function ExposureBarChart() {
               {/* Bars */}
               {data.map((item) => {
                 const x = xScale(item.name) || 0;
-                const barW = xScale.bandwidth();
-                const y = yScale(item.portfolioWeight);
-                const h = chartHeight - y;
-                const isHovered = hoveredItem?.name === item.name;
+                const bandW = xScale.bandwidth();
+                const barY = yScale(item.portfolioWeight);
+                const barH = Math.max(0, chartHeight - barY);
+                const capY = yScale(item.limitCap);
+                const isBreached = item.portfolioWeight > item.limitCap;
 
                 return (
                   <g key={item.name}>
-                    {/* Benchmark ghost background */}
-                    <rect
-                      x={x - 2}
-                      y={yScale(item.benchmarkWeight)}
-                      width={barW + 4}
-                      height={chartHeight - yScale(item.benchmarkWeight)}
-                      fill="#334155"
-                      opacity={0.3}
-                      rx={3}
-                    />
-
-                    {/* Main Exposure Bar */}
                     <rect
                       x={x}
-                      y={y}
-                      width={barW}
-                      height={h}
-                      fill={item.color}
-                      rx={3}
+                      y={barY}
+                      width={bandW}
+                      height={barH}
+                      fill={`url(#${item.patternId})`}
+                      stroke={isBreached ? '#ef4444' : 'transparent'}
+                      strokeWidth={isBreached ? 2 : 0}
+                      rx={2}
                       tabIndex={0}
                       role="graphics-symbol"
-                      aria-label={`${item.name}: Portfolio ${item.portfolioWeight}%, Benchmark ${item.benchmarkWeight}%, Cap ${item.limitCap}%`}
-                      className="cursor-pointer transition-all duration-150 focus:outline-none"
-                      stroke={isHovered ? '#ffffff' : '#0f172a'}
-                      strokeWidth={isHovered ? 2 : 1}
+                      aria-label={`${item.name}: ${item.portfolioWeight}%, Policy Limit: ${item.limitCap}%`}
+                      className="cursor-pointer transition-opacity hover:opacity-90 focus:outline-none"
                       onMouseEnter={() => setHoveredItem(item)}
                       onMouseLeave={() => setHoveredItem(null)}
                       onFocus={() => setHoveredItem(item)}
                       onBlur={() => setHoveredItem(null)}
                     />
 
-                    {/* Pattern Overlay for Accessibility */}
-                    <rect
-                      x={x}
-                      y={y}
-                      width={barW}
-                      height={h}
-                      fill={`url(#${item.patternId})`}
-                      pointerEvents="none"
-                      rx={3}
-                    />
-
-                    {/* Policy Cap Limit Marker */}
+                    {/* Policy limit cap line */}
                     <line
-                      x1={x - 4}
-                      y1={yScale(item.limitCap)}
-                      x2={x + barW + 4}
-                      y2={yScale(item.limitCap)}
-                      stroke="#f43f5e"
+                      x1={x - 3}
+                      y1={capY}
+                      x2={x + bandW + 3}
+                      y2={capY}
+                      stroke="#ef4444"
                       strokeWidth={2}
-                      strokeDasharray="3 2"
                     />
 
-                    {/* X-axis label */}
+                    {/* Benchmark marker */}
+                    <circle
+                      cx={x + bandW / 2}
+                      cy={yScale(item.benchmarkWeight)}
+                      r={3}
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth={1.5}
+                    />
+
+                    {/* Label */}
                     <text
-                      x={x + barW / 2}
+                      x={x + bandW / 2}
                       y={chartHeight + 16}
                       textAnchor="middle"
                       className="text-[10px] font-mono fill-slate-400"
@@ -360,23 +252,21 @@ export function ExposureBarChart() {
             </g>
           </svg>
 
-          {/* Floating Tooltip */}
           {hoveredItem && (
             <div className="absolute top-2 right-2 bg-slate-900 border border-slate-700 rounded-md p-2 shadow-lg text-xs font-mono pointer-events-none z-20">
               <div className="text-white font-bold">{hoveredItem.name}</div>
               <div className="text-blue-400">Portfolio: {hoveredItem.portfolioWeight}%</div>
-              <div className="text-slate-400">Benchmark: {hoveredItem.benchmarkWeight}%</div>
-              <div className="text-rose-400 font-semibold">Policy Cap: {hoveredItem.limitCap}%</div>
+              <div className="text-slate-300">Benchmark: {hoveredItem.benchmarkWeight}%</div>
+              <div className="text-rose-400">Limit Cap: {hoveredItem.limitCap}%</div>
             </div>
           )}
         </div>
 
-        {/* Accessible screen-reader table */}
         <table className="sr-only">
-          <caption>{viewMode === 'sector' ? 'Sector' : 'Asset Class'} Exposure vs Limits</caption>
+          <caption>Sector Exposure vs Limits</caption>
           <thead>
             <tr>
-              <th scope="col">Name</th>
+              <th scope="col">Category</th>
               <th scope="col">Portfolio Weight (%)</th>
               <th scope="col">Benchmark (%)</th>
               <th scope="col">Policy Limit (%)</th>

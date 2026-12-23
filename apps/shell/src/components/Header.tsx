@@ -1,21 +1,76 @@
+import { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { Badge, Button, ThemeToggle } from '@foliolive/ui';
 import { Activity, ShieldAlert, BellRing, Layers, Radio, LogOut, ChevronDown } from 'lucide-react';
 import { useSelector, useDispatch } from 'react-redux';
+import { getGlobalMfeBus } from '@foliolive/shared-types';
 import { setPortfolioId, logout, type RootState } from '../store';
 
-const PORTFOLIOS = [
-  { id: 'port_global_alpha_01', name: 'Global Alpha Flagship', aum: '$125.4M' },
-  { id: 'port_macro_hedge_02', name: 'Macro Discretionary Hedge', aum: '$84.1M' },
-  { id: 'port_tech_growth_03', name: 'Tech Growth Alpha', aum: '$42.8M' },
-];
+interface PortfolioOption {
+  id: string;
+  name: string;
+  totalValue: number;
+  isPrimary?: boolean;
+}
+
+function formatAum(value: number): string {
+  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(2)}B`;
+  return `$${(value / 1_000_000).toFixed(1)}M`;
+}
 
 export function Header() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const { activePortfolioId, connectionStatus, user, isAuthenticated } = useSelector(
+  const { activePortfolioId, connectionStatus, user, isAuthenticated, token } = useSelector(
     (state: RootState) => state.app
   );
+  const [portfolios, setPortfolios] = useState<PortfolioOption[]>([]);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setPortfolios([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    const bffUrl = import.meta.env.VITE_BFF_HTTP_URL || '';
+
+    const loadPortfolios = async () => {
+      try {
+        const headers: HeadersInit = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(`${bffUrl}/api/portfolios`, {
+          headers,
+          signal: controller.signal,
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json.success && Array.isArray(json.data)) {
+          const list: PortfolioOption[] = json.data.filter(
+            (p: PortfolioOption) => p.isPrimary !== false
+          );
+          setPortfolios(list.length > 0 ? list : json.data);
+        }
+      } catch {
+        // Ignore abort or transient offline error
+      }
+    };
+
+    void loadPortfolios();
+
+    // Update live portfolio AUMs from WebSocket events
+    const bus = getGlobalMfeBus();
+    const unsubLive = bus.subscribe('PORTFOLIO_LIVE_UPDATE', (update) => {
+      setPortfolios((prev) =>
+        prev.map((p) => (p.id === update.portfolioId ? { ...p, totalValue: update.totalValue } : p))
+      );
+    });
+
+    return () => {
+      controller.abort();
+      unsubLive();
+    };
+  }, [isAuthenticated, token]);
 
   const handlePortfolioChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     dispatch(setPortfolioId(e.target.value));
@@ -104,11 +159,15 @@ export function Header() {
                 onChange={handlePortfolioChange}
                 className="appearance-none bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-600 text-slate-900 dark:text-white text-xs font-mono font-medium rounded-md py-1.5 pl-3 pr-8 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
               >
-                {PORTFOLIOS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.aum})
-                  </option>
-                ))}
+                {portfolios.length === 0 ? (
+                  <option value={activePortfolioId}>Loading portfolios...</option>
+                ) : (
+                  portfolios.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({formatAum(p.totalValue)})
+                    </option>
+                  ))
+                )}
               </select>
               <ChevronDown className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400 absolute right-2.5 pointer-events-none" />
             </div>

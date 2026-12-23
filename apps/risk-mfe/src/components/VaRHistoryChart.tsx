@@ -3,8 +3,7 @@ import * as d3 from 'd3';
 import { Card, CardHeader, CardTitle, CardContent } from '@foliolive/ui';
 import { ShieldAlert } from 'lucide-react';
 
-interface DailyVaRPoint {
-  date: Date;
+export interface DailyVaRPointInput {
   dateStr: string;
   dailyReturnPercent: number;
   var95Percent: number;
@@ -13,48 +12,23 @@ interface DailyVaRPoint {
   isBreach99: boolean;
 }
 
-// Deterministic generator of 100 trading days with known VaR bounds
-function generateVaRHistory(): DailyVaRPoint[] {
-  const points: DailyVaRPoint[] = [];
-  const now = new Date();
-  let seed = 98765;
-  const rnd = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  for (let i = 100; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
-    if (d.getDay() === 0 || d.getDay() === 6) continue;
-
-    // Daily return centered near 0 with ~1.1% volatility
-    const ret = (rnd() - 0.49) * 2.8;
-    const var95 = -1.65; // -1.65% 95% 1-day threshold
-    const var99 = -2.33; // -2.33% 99% 1-day threshold
-
-    const isBreach95 = ret < var95;
-    const isBreach99 = ret < var99;
-
-    points.push({
-      date: d,
-      dateStr: d.toISOString().split('T')[0] ?? '',
-      dailyReturnPercent: +ret.toFixed(2),
-      var95Percent: var95,
-      var99Percent: var99,
-      isBreach95,
-      isBreach99,
-    });
-  }
-  return points;
+interface DailyVaRPoint extends DailyVaRPointInput {
+  date: Date;
 }
 
-export function VaRHistoryChart() {
+export interface VaRHistoryChartProps {
+  history?: DailyVaRPointInput[];
+}
+
+export function VaRHistoryChart({ history = [] }: VaRHistoryChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dimensions, setDimensions] = useState({ width: 680, height: 260 });
   const [hoveredPoint, setHoveredPoint] = useState<DailyVaRPoint | null>(null);
 
-  const data = useMemo(() => generateVaRHistory(), []);
+  const data: DailyVaRPoint[] = useMemo(
+    () => history.map((p) => ({ ...p, date: new Date(p.dateStr) })),
+    [history]
+  );
 
   // Resize observer
   useEffect(() => {
@@ -90,6 +64,9 @@ export function VaRHistoryChart() {
   }, [chartHeight]);
 
   const breachCount95 = data.filter((d) => d.isBreach95).length;
+  const breachRate = data.length > 0 ? ((breachCount95 / data.length) * 100).toFixed(1) : '0.0';
+  const var95Level = data[0]?.var95Percent ?? -1.65;
+  const var99Level = data[0]?.var99Percent ?? -2.33;
 
   return (
     <Card className="h-full flex flex-col justify-between">
@@ -102,7 +79,7 @@ export function VaRHistoryChart() {
           <div className="flex items-center gap-2 text-xs font-mono">
             <span className="text-slate-600 dark:text-slate-400">95% Breaches:</span>
             <strong className="text-amber-800 dark:text-amber-400">
-              {breachCount95} / {data.length} ({((breachCount95 / data.length) * 100).toFixed(1)}%)
+              {breachCount95} / {data.length} ({breachRate}%)
             </strong>
           </div>
         </div>
@@ -132,39 +109,39 @@ export function VaRHistoryChart() {
               {/* 95% VaR Threshold Line */}
               <line
                 x1={0}
-                y1={yScale(-1.65)}
+                y1={yScale(var95Level)}
                 x2={chartWidth}
-                y2={yScale(-1.65)}
+                y2={yScale(var95Level)}
                 stroke="#f59e0b"
                 strokeWidth={1.5}
                 strokeDasharray="4 3"
               />
               <text
                 x={chartWidth - 4}
-                y={yScale(-1.65) - 4}
+                y={yScale(var95Level) - 4}
                 textAnchor="end"
                 className="text-[9px] font-mono fill-amber-400 font-bold"
               >
-                95% VaR (-1.65%)
+                95% VaR ({var95Level.toFixed(2)}%)
               </text>
 
               {/* 99% VaR Threshold Line */}
               <line
                 x1={0}
-                y1={yScale(-2.33)}
+                y1={yScale(var99Level)}
                 x2={chartWidth}
-                y2={yScale(-2.33)}
+                y2={yScale(var99Level)}
                 stroke="#ef4444"
                 strokeWidth={1.5}
                 strokeDasharray="4 3"
               />
               <text
                 x={chartWidth - 4}
-                y={yScale(-2.33) - 4}
+                y={yScale(var99Level) - 4}
                 textAnchor="end"
                 className="text-[9px] font-mono fill-rose-400 font-bold"
               >
-                99% VaR (-2.33%)
+                99% VaR ({var99Level.toFixed(2)}%)
               </text>
 
               {/* Y Axis Grid & Labels */}

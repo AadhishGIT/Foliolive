@@ -1,10 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import type { UserRole } from '@foliolive/shared-types';
-import { Badge } from '@foliolive/ui';
+import { Badge, Banner, Button } from '@foliolive/ui';
 import { BellRing, ShieldCheck, AlertTriangle, SlidersHorizontal } from 'lucide-react';
 import { LiveAlertFeed, type AlertFeedItem } from './components/LiveAlertFeed';
-import { RiskLimitManager } from './components/RiskLimitManager';
-import { AlertAuditHistory } from './components/AlertAuditHistory';
+import { RiskLimitManager, type RiskLimitRule } from './components/RiskLimitManager';
+import { AlertAuditHistory, type AuditRecord } from './components/AlertAuditHistory';
 import { getGlobalMfeBus } from '@foliolive/shared-types';
 
 export interface AlertsAppProps {
@@ -12,45 +12,12 @@ export interface AlertsAppProps {
   isStandalone?: boolean;
 }
 
-const INITIAL_ALERTS: AlertFeedItem[] = [
-  {
-    id: 'alt_01',
-    title: 'VaR 95% Ceiling Warning',
-    message: 'Parametric VaR reached $1,840,250 (73.6% of $2,500,000 threshold limit)',
-    severity: 'WARNING',
-    portfolioId: 'port_global_alpha_01',
-    currentValue: 1840250,
-    thresholdValue: 2500000,
-    unit: '$',
-    triggeredAt: '4 mins ago',
-    acknowledged: false,
-  },
-  {
-    id: 'alt_02',
-    title: 'Single Asset Concentration Near Cap',
-    message: 'NVDA allocation reached 11.7%, approaching 15.0% single asset mandate cap',
-    severity: 'INFO',
-    portfolioId: 'port_global_alpha_01',
-    currentValue: 11.7,
-    thresholdValue: 15.0,
-    unit: '%',
-    triggeredAt: '18 mins ago',
-    acknowledged: false,
-  },
-  {
-    id: 'alt_03',
-    title: 'Tech Sector Exposure Warning',
-    message: 'Sector allocation elevated at 34.2% (approaching 40.0% policy cap)',
-    severity: 'INFO',
-    portfolioId: 'port_global_alpha_01',
-    currentValue: 34.2,
-    thresholdValue: 40.0,
-    unit: '%',
-    triggeredAt: '1 hour ago',
-    acknowledged: true,
-    acknowledgedBy: 'Lead PM',
-  },
-];
+function getAuthHeaders(): HeadersInit {
+  const token = getGlobalMfeBus().getState().token;
+  const headers: HeadersInit = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
 
 export function AlertsApp({
   portfolioId = 'port_global_alpha_01',
@@ -58,14 +25,69 @@ export function AlertsApp({
 }: AlertsAppProps) {
   const [currentPortfolioId, setCurrentPortfolioId] = useState(portfolioId);
   const [userRole, setUserRole] = useState<UserRole>('ROLE_PM');
-  const [alerts, setAlerts] = useState<AlertFeedItem[]>(INITIAL_ALERTS);
+  const [alerts, setAlerts] = useState<AlertFeedItem[]>([]);
+  const [rules, setRules] = useState<RiskLimitRule[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditRecord[]>([]);
+  const [portfolios, setPortfolios] = useState<Array<{ id: string; name: string }>>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Cross-MFE Event Bus connection
+  const loadAllSurveillanceData = useCallback(
+    async (targetPortId: string, signal?: AbortSignal) => {
+      setLoadError(null);
+      const headers = getAuthHeaders();
+      try {
+        const [alertsRes, rulesRes, auditRes, portsRes] = await Promise.all([
+          fetch(`/api/alerts?portfolioId=${encodeURIComponent(targetPortId)}`, { headers, signal }),
+          fetch(`/api/alerts/rules?portfolioId=${encodeURIComponent(targetPortId)}`, {
+            headers,
+            signal,
+          }),
+          fetch('/api/alerts/audit', { headers, signal }),
+          fetch('/api/portfolios', { headers, signal }),
+        ]);
+
+        if (!alertsRes.ok || !rulesRes.ok || !auditRes.ok) {
+          throw new Error('Failed to fetch surveillance data from BFF API');
+        }
+
+        const [alertsJson, rulesJson, auditJson] = await Promise.all([
+          alertsRes.json(),
+          rulesRes.json(),
+          auditRes.json(),
+        ]);
+
+        if (!signal?.aborted) {
+          if (alertsJson.success) setAlerts(alertsJson.data || []);
+          if (rulesJson.success) setRules(rulesJson.data || []);
+          if (auditJson.success) setAuditLogs(auditJson.data || []);
+
+          if (portsRes.ok) {
+            const portsJson = await portsRes.json();
+            if (portsJson.success && Array.isArray(portsJson.data)) {
+              setPortfolios(
+                portsJson.data
+                  .filter((p: { isPrimary?: boolean }) => p.isPrimary !== false)
+                  .map((p: { id: string; name: string }) => ({ id: p.id, name: p.name }))
+              );
+            }
+          }
+        }
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setLoadError(err instanceof Error ? err.message : 'Unable to load alerts & rules');
+      }
+    },
+    []
+  );
+
+  // Cross-MFE Event Bus connection & initial API load
   useEffect(() => {
     setCurrentPortfolioId(portfolioId);
+    const controller = new AbortController();
+    void loadAllSurveillanceData(portfolioId, controller.signal);
+
     const bus = getGlobalMfeBus();
 
-    // Replay initial user role
     const globalUser = bus.getState().user;
     if (globalUser?.role) {
       setUserRole(globalUser.role as UserRole);
@@ -73,6 +95,7 @@ export function AlertsApp({
 
     const unsubPortfolio = bus.subscribe('PORTFOLIO_CHANGED', (payload) => {
       setCurrentPortfolioId(payload.portfolioId);
+      void loadAllSurveillanceData(payload.portfolioId);
     });
 
     const unsubAuth = bus.subscribe('AUTH_STATE_CHANGED', (payload) => {
@@ -82,21 +105,24 @@ export function AlertsApp({
     });
 
     const unsubAlert = bus.subscribe('ALERT_FIRED', (notification) => {
-      setAlerts((prev) => [
-        {
-          id: notification.id,
-          title: notification.title,
-          message: notification.message,
-          severity: notification.severity,
-          portfolioId: notification.portfolioId,
-          currentValue: notification.currentValue,
-          thresholdValue: notification.thresholdValue,
-          unit: notification.unit || '%',
-          triggeredAt: 'Just now',
-          acknowledged: false,
-        },
-        ...prev,
-      ]);
+      setAlerts((prev) => {
+        if (prev.some((a) => a.id === notification.id)) return prev;
+        return [
+          {
+            id: notification.id,
+            title: notification.title,
+            message: notification.message,
+            severity: notification.severity,
+            portfolioId: notification.portfolioId,
+            currentValue: notification.currentValue,
+            thresholdValue: notification.thresholdValue,
+            unit: notification.unit || '%',
+            triggeredAt: 'Just now',
+            acknowledged: false,
+          },
+          ...prev,
+        ];
+      });
     });
 
     const unsubCleared = bus.subscribe('ALERT_CLEARED', (cleared) => {
@@ -110,37 +136,98 @@ export function AlertsApp({
     });
 
     return () => {
+      controller.abort();
       unsubPortfolio();
       unsubAuth();
       unsubAlert();
       unsubCleared();
     };
-  }, [portfolioId]);
+  }, [portfolioId, loadAllSurveillanceData]);
 
-  const handleAcknowledge = (id: string) => {
-    setAlerts((prev) =>
-      prev.map((a) =>
-        a.id === id
-          ? {
-              ...a,
-              acknowledged: true,
-              acknowledgedBy: userRole === 'ROLE_PM' ? 'Lead PM' : 'Viewer',
-              acknowledgedAt: new Date().toISOString(),
-            }
-          : a
-      )
-    );
+  const handleAcknowledge = async (id: string) => {
+    const acknowledgedBy = userRole === 'ROLE_PM' ? 'Lead PM' : 'Viewer';
+    try {
+      const res = await fetch(`/api/alerts/${encodeURIComponent(id)}/acknowledge`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ acknowledgedBy }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) {
+          setAlerts((prev) => prev.map((a) => (a.id === id ? json.data : a)));
+          return;
+        }
+      }
+    } catch {
+      // ignore network error; keep UI consistent
+    }
   };
 
-  const handleAcknowledgeAll = () => {
-    setAlerts((prev) =>
-      prev.map((a) => ({
-        ...a,
-        acknowledged: true,
-        acknowledgedBy: userRole === 'ROLE_PM' ? 'Lead PM' : 'Viewer',
-        acknowledgedAt: new Date().toISOString(),
-      }))
-    );
+  const handleAcknowledgeAll = async () => {
+    const acknowledgedBy = userRole === 'ROLE_PM' ? 'Lead PM' : 'Viewer';
+    try {
+      const res = await fetch('/api/alerts/acknowledge-all', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({ portfolioId: currentPortfolioId, acknowledgedBy }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && Array.isArray(json.data)) {
+          setAlerts(json.data);
+        }
+      }
+    } catch {
+      // ignore network error
+    }
+  };
+
+  const handleCreateRule = async (rule: Omit<RiskLimitRule, 'id' | 'currentValue' | 'status'>) => {
+    const res = await fetch('/api/alerts/rules', {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({
+        portfolioId: currentPortfolioId,
+        name: rule.name,
+        type: rule.type,
+        target: rule.target,
+        threshold: rule.threshold,
+      }),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.data) {
+        setRules((prev) => [...prev, json.data]);
+      }
+    }
+  };
+
+  const handleUpdateRule = async (
+    id: string,
+    updates: Partial<Pick<RiskLimitRule, 'name' | 'type' | 'target' | 'threshold'>>
+  ) => {
+    const res = await fetch(`/api/alerts/rules/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(updates),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.data) {
+        setRules((prev) => prev.map((r) => (r.id === id ? json.data : r)));
+      }
+    }
+  };
+
+  const handleDeleteRule = async (id: string) => {
+    const res = await fetch(`/api/alerts/rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(),
+    });
+    if (res.ok) {
+      setRules((prev) => prev.filter((r) => r.id !== id));
+    }
   };
 
   const unacknowledgedCount = alerts.filter((a) => !a.acknowledged).length;
@@ -181,6 +268,21 @@ export function AlertsApp({
         </div>
       </div>
 
+      {loadError && (
+        <Banner variant="error" title="Failed to Load Surveillance Data">
+          <div className="flex items-center justify-between gap-4 text-xs">
+            <span>{loadError}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void loadAllSurveillanceData(currentPortfolioId)}
+            >
+              Retry
+            </Button>
+          </div>
+        </Banner>
+      )}
+
       {/* Surveillance Summary Row */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="p-4 rounded-lg bg-card text-card-foreground border border-border shadow-sm flex items-center gap-3">
@@ -192,7 +294,7 @@ export function AlertsApp({
               ACTIVE MANDATES
             </div>
             <div className="text-xl font-bold font-mono text-slate-900 dark:text-white">
-              4 Rules Enforced
+              {rules.length} Rules Enforced
             </div>
           </div>
         </div>
@@ -229,15 +331,21 @@ export function AlertsApp({
       {/* Live Alert Feed with Accessible polite region */}
       <LiveAlertFeed
         alerts={alerts}
-        onAcknowledge={handleAcknowledge}
-        onAcknowledgeAll={handleAcknowledgeAll}
+        onAcknowledge={(id) => void handleAcknowledge(id)}
+        onAcknowledgeAll={() => void handleAcknowledgeAll()}
       />
 
       {/* Risk Limit Management (PM Role Restricted) */}
-      <RiskLimitManager userRole={userRole} />
+      <RiskLimitManager
+        userRole={userRole}
+        rules={rules}
+        onCreateRule={handleCreateRule}
+        onUpdateRule={handleUpdateRule}
+        onDeleteRule={handleDeleteRule}
+      />
 
       {/* Historical Breach Audit Trail */}
-      <AlertAuditHistory />
+      <AlertAuditHistory logs={auditLogs} portfolios={portfolios} />
     </div>
   );
 }

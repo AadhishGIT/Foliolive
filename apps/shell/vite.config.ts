@@ -55,6 +55,27 @@ export default defineConfig(({ command, mode }) => {
           target: 'http://localhost:3003',
           changeOrigin: true,
         },
+        '/api': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+        '/auth': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+        '/telemetry': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+        '/health': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+        '/ws': {
+          target: 'ws://localhost:4000',
+          ws: true,
+          changeOrigin: true,
+        },
       },
     },
     preview: {
@@ -71,6 +92,27 @@ export default defineConfig(({ command, mode }) => {
         },
         '/alerts-mfe': {
           target: 'http://localhost:3003',
+          changeOrigin: true,
+        },
+        '/api': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+        '/auth': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+        '/telemetry': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+        '/health': {
+          target: 'http://localhost:4000',
+          changeOrigin: true,
+        },
+        '/ws': {
+          target: 'ws://localhost:4000',
+          ws: true,
           changeOrigin: true,
         },
       },

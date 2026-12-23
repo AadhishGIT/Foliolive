@@ -1,12 +1,12 @@
-import { useState, useEffect } from 'react';
-import { Card, CardHeader, CardTitle, CardContent, Badge } from '@foliolive/ui';
+import { useState, useEffect, useCallback } from 'react';
+import { Card, CardHeader, CardTitle, CardContent, Badge, Banner, Button } from '@foliolive/ui';
 import { ShieldAlert, Zap } from 'lucide-react';
 import { VaRMetricsCards } from './components/VaRMetricsCards';
 import { MethodExplainerDialog } from './components/MethodExplainerDialog';
-import { ExposureBarChart } from './components/ExposureBarChart';
-import { ConcentrationChart } from './components/ConcentrationChart';
+import { ExposureBarChart, type ExposureItem } from './components/ExposureBarChart';
+import { ConcentrationChart, type AssetWeight } from './components/ConcentrationChart';
 import { CorrelationHeatmap } from './components/CorrelationHeatmap';
-import { VaRHistoryChart } from './components/VaRHistoryChart';
+import { VaRHistoryChart, type DailyVaRPointInput } from './components/VaRHistoryChart';
 import { getGlobalMfeBus, type PortfolioRiskSummary } from '@foliolive/shared-types';
 
 export interface RiskAppProps {
@@ -14,59 +14,104 @@ export interface RiskAppProps {
   isStandalone?: boolean;
 }
 
+interface StressScenario {
+  name: string;
+  magnitude: string;
+  impact: string;
+  risk: 'CRITICAL' | 'HIGH' | 'MODERATE';
+  badgeVariant: 'destructive' | 'warning' | 'outline';
+  desc: string;
+}
+
+interface RiskApiPayload {
+  portfolioAUM: number;
+  parametricVaR95: number;
+  historicalVaR99: number;
+  expectedShortfall95: number;
+  portfolioBeta: number;
+  sectorExposures: ExposureItem[];
+  assetClassExposures: ExposureItem[];
+  topHoldings: AssetWeight[];
+  correlation: {
+    sectors: string[];
+    matrix: number[][];
+  };
+  varHistory: DailyVaRPointInput[];
+  stressScenarios: StressScenario[];
+}
+
 export function RiskApp({
   portfolioId = 'port_global_alpha_01',
   isStandalone = false,
 }: RiskAppProps) {
   const [currentPortfolioId, setCurrentPortfolioId] = useState(portfolioId);
-  const [riskMetrics, setRiskMetrics] = useState({
-    parametricVaR95: 1_840_250,
-    historicalVaR99: 2_610_000,
-    expectedShortfall95: 2_420_000,
-    portfolioBeta: 1.08,
-  });
+  const [data, setData] = useState<RiskApiPayload | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Cross-MFE Event Bus subscriptions
+  const fetchRiskAnalytics = useCallback(async (targetPortId: string, signal?: AbortSignal) => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const token = getGlobalMfeBus().getState().token;
+      const headers: HeadersInit = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+
+      const res = await fetch(`/api/risk/${encodeURIComponent(targetPortId)}`, {
+        headers,
+        signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to fetch risk analytics (${res.status})`);
+      }
+      const json = await res.json();
+      if (!json.success || !json.data) {
+        throw new Error(json.error?.message || 'Invalid risk analytics response');
+      }
+      if (!signal?.aborted) {
+        setData(json.data as RiskApiPayload);
+      }
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      setLoadError(err instanceof Error ? err.message : 'Unable to load risk analytics');
+    } finally {
+      if (!signal?.aborted) {
+        setIsLoading(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     setCurrentPortfolioId(portfolioId);
+    const controller = new AbortController();
+    void fetchRiskAnalytics(portfolioId, controller.signal);
 
     const bus = getGlobalMfeBus();
     const unsubPortfolio = bus.subscribe('PORTFOLIO_CHANGED', (payload) => {
       setCurrentPortfolioId(payload.portfolioId);
+      void fetchRiskAnalytics(payload.portfolioId);
     });
 
     const unsubRisk = bus.subscribe('RISK_LIVE_UPDATE', (summary: PortfolioRiskSummary) => {
-      setRiskMetrics((prev) => ({
-        ...prev,
-        parametricVaR95: summary.var?.parametric?.confidence95 || prev.parametricVaR95,
-        historicalVaR99: summary.var?.historical?.confidence99 || prev.historicalVaR99,
-        expectedShortfall95: summary.var?.expectedShortfall95 || prev.expectedShortfall95,
-        portfolioBeta: summary.beta || prev.portfolioBeta,
-      }));
+      if (summary.portfolioId !== portfolioId) return;
+      setData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          portfolioBeta: summary.beta || prev.portfolioBeta,
+        };
+      });
     });
 
-    // Standalone gentle variance update
-    let timer: ReturnType<typeof setInterval> | null = null;
-    if (isStandalone || bus.getState().connectionStatus !== 'CONNECTED') {
-      timer = setInterval(() => {
-        setRiskMetrics((prev) => {
-          const delta = (Math.random() - 0.49) * 20_000;
-          return {
-            ...prev,
-            parametricVaR95: Math.round(prev.parametricVaR95 + delta),
-            historicalVaR99: Math.round(prev.historicalVaR99 + delta * 1.3),
-            expectedShortfall95: Math.round(prev.expectedShortfall95 + delta * 1.2),
-          };
-        });
-      }, 2000);
-    }
-
     return () => {
+      controller.abort();
       unsubPortfolio();
       unsubRisk();
-      if (timer) clearInterval(timer);
     };
-  }, [portfolioId, isStandalone]);
+  }, [portfolioId, fetchRiskAnalytics]);
+
+  const portfolioAUM = data?.portfolioAUM || 1;
+  const stressScenarios = data?.stressScenarios || [];
 
   return (
     <div className="space-y-6">
@@ -100,28 +145,49 @@ export function RiskApp({
         </div>
       </div>
 
+      {loadError && (
+        <Banner variant="error" title="Failed to Load Risk Analytics">
+          <div className="flex items-center justify-between gap-4 text-xs">
+            <span>{loadError}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void fetchRiskAnalytics(currentPortfolioId)}
+            >
+              Retry
+            </Button>
+          </div>
+        </Banner>
+      )}
+
       {/* VaR Metrics & Gauges */}
       <VaRMetricsCards
-        portfolioAUM={125_430_800}
-        parametricVaR95={riskMetrics.parametricVaR95}
-        historicalVaR99={riskMetrics.historicalVaR99}
-        expectedShortfall95={riskMetrics.expectedShortfall95}
-        portfolioBeta={riskMetrics.portfolioBeta}
+        portfolioAUM={portfolioAUM}
+        parametricVaR95={data?.parametricVaR95 ?? 0}
+        historicalVaR99={data?.historicalVaR99 ?? 0}
+        expectedShortfall95={data?.expectedShortfall95 ?? 0}
+        portfolioBeta={data?.portfolioBeta ?? 0}
       />
 
       {/* D3 Exposure & Concentration Row */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <ExposureBarChart />
-        <ConcentrationChart />
+        <ExposureBarChart
+          sectorExposures={data?.sectorExposures ?? []}
+          assetClassExposures={data?.assetClassExposures ?? []}
+        />
+        <ConcentrationChart topHoldings={data?.topHoldings ?? []} />
       </div>
 
       {/* Correlation Heatmap & VaR Exceedance History Row */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-5">
-          <CorrelationHeatmap />
+          <CorrelationHeatmap
+            sectors={data?.correlation?.sectors ?? []}
+            matrix={data?.correlation?.matrix ?? []}
+          />
         </div>
         <div className="lg:col-span-7">
-          <VaRHistoryChart />
+          <VaRHistoryChart history={data?.varHistory ?? []} />
         </div>
       </div>
 
@@ -134,59 +200,40 @@ export function RiskApp({
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs font-mono">
-            {[
-              {
-                name: '2008 GFC Repeat Scenario',
-                magnitude: '-11.3%',
-                impact: '-$14,173,000',
-                risk: 'CRITICAL',
-                badgeVariant: 'destructive' as const,
-                desc: 'Credit spread blowout & correlated equity liquidation',
-              },
-              {
-                name: 'Tech Sector Flash De-rating',
-                magnitude: '-6.2%',
-                impact: '-$7,776,000',
-                risk: 'HIGH',
-                badgeVariant: 'warning' as const,
-                desc: 'Multiples compression across mega-cap semiconductors',
-              },
-              {
-                name: 'Rates Shock (+100 bps Parallel)',
-                magnitude: '-1.8%',
-                impact: '-$2,257,000',
-                risk: 'MODERATE',
-                badgeVariant: 'outline' as const,
-                desc: 'Duration repricing across fixed income & high-multiple growth',
-              },
-            ].map((scenario) => (
-              <div
-                key={scenario.name}
-                className="p-3.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2"
-              >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <div className="font-bold text-slate-900 dark:text-white font-sans text-sm">
-                      {scenario.name}
+          {isLoading && stressScenarios.length === 0 ? (
+            <div className="text-xs font-mono text-slate-500 dark:text-slate-400 py-6 text-center">
+              Computing stress testing scenarios...
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs font-mono">
+              {stressScenarios.map((scenario) => (
+                <div
+                  key={scenario.name}
+                  className="p-3.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2"
+                >
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <div className="font-bold text-slate-900 dark:text-white font-sans text-sm">
+                        {scenario.name}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400 font-sans mt-0.5">
+                        {scenario.desc}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-600 dark:text-slate-400 font-sans mt-0.5">
-                      {scenario.desc}
-                    </div>
+                    <Badge variant={scenario.badgeVariant} className="text-[10px]">
+                      {scenario.risk}
+                    </Badge>
                   </div>
-                  <Badge variant={scenario.badgeVariant} className="text-[10px]">
-                    {scenario.risk}
-                  </Badge>
+                  <div className="border-t border-slate-200 dark:border-slate-800/80 pt-2 flex items-center justify-between">
+                    <span className="text-slate-600 dark:text-slate-400">P&L Impact:</span>
+                    <span className="text-rose-700 dark:text-rose-400 font-bold">
+                      {scenario.impact} ({scenario.magnitude})
+                    </span>
+                  </div>
                 </div>
-                <div className="border-t border-slate-200 dark:border-slate-800/80 pt-2 flex items-center justify-between">
-                  <span className="text-slate-600 dark:text-slate-400">P&L Impact:</span>
-                  <span className="text-rose-700 dark:text-rose-400 font-bold">
-                    {scenario.impact} ({scenario.magnitude})
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>
