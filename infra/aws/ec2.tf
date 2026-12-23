@@ -232,13 +232,21 @@ resource "aws_instance" "backend" {
                     PORT: 4000
                     BFF_PORT: 4000
                     CORE_API_URL: http://core-api:8080
+                    POSTGRES_HOST: postgres
+                    POSTGRES_PORT: 5432
+                    POSTGRES_DB: $${POSTGRES_DB}
+                    POSTGRES_USER: $${POSTGRES_USER}
+                    POSTGRES_PASSWORD: $${POSTGRES_PASSWORD}
                     JWT_SECRET: $${JWT_SECRET}
                     NODE_ENV: production
                     SIMULATION_SEED: 42
                   deploy:
                     resources:
                       limits:
-                        memory: 192M
+                        memory: 256M
+                  depends_on:
+                    postgres:
+                      condition: service_healthy
 
                 caddy:
                   image: caddy:2-alpine

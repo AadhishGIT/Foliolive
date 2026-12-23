@@ -220,17 +220,17 @@ jobs:
             aws ssm send-command \
               --document-name "AWS-RunShellScript" \
               --targets "Key=tag:Name,Values=foliolive-backend-ec2" \
-              --parameters 'commands=["cd /opt/foliolive && docker compose pull && docker compose up -d"]' \
+              --parameters 'commands=["cd /opt/foliolive","docker compose pull","docker compose up -d --force-recreate --remove-orphans","sleep 5","docker compose ps","docker logs --tail 25 foliolive-bff || true","docker logs --tail 25 foliolive-core-api || true"]' \
               --comment "Auto-update Foliolive container images on EC2" \
               --region "${AWS_REGION}" || true
 
             echo "📊 Calibrating Live Market Simulator & Baseline Prices..."
-            if [ -n "$DEMO_URL" ] && [ "$DEMO_URL" != "https://foliolive.internal" ]; then
-              sleep 10
-              curl -fsSL -X POST "${DEMO_URL}/api/simulator/control" \
+            if [ -n "$CLOUDFRONT_DOMAIN" ] && [ "$CLOUDFRONT_DOMAIN" != "https://foliolive.internal" ]; then
+              sleep 15
+              curl -fsSL -X POST "${CLOUDFRONT_DOMAIN}/api/simulator/control" \
                 -H "Content-Type: application/json" \
                 -d '{"resetPrices": true}' || true
-              curl -fsSL -X POST "${DEMO_URL}/api/market/live-sync" \
+              curl -fsSL -X POST "${CLOUDFRONT_DOMAIN}/api/market/live-sync" \
                 -H "Content-Type: application/json" || true
             fi
 
@@ -255,14 +255,20 @@ jobs:
     steps:
       - name: Verify Live Endpoints
         run: |
-          TARGET_URL="${{ needs.deploy-target.outputs.demo_url }}"
-          echo "Target demo URL is: ${TARGET_URL}"
+          TARGET_URL="${{ needs.deploy-target.outputs.cloudfront_domain }}"
+          if [ -z "$TARGET_URL" ]; then
+            TARGET_URL="${{ needs.deploy-target.outputs.demo_url }}"
+            TARGET_URL="${TARGET_URL%/login}"
+          fi
+          echo "Target API origin URL is: ${TARGET_URL}"
           if [ -n "$TARGET_URL" ] && [ "$TARGET_URL" != "https://foliolive.internal" ]; then
             echo "Pinging health on live URL ${TARGET_URL}/health ..."
-            curl -fsSL --retry 5 --retry-delay 5 "${TARGET_URL}/health" || echo "Note: Initial DNS propagation might take 1-2 minutes."
+            curl -fsSL --retry 6 --retry-delay 5 "${TARGET_URL}/health"
+            echo "Checking Core API actuator health..."
+            curl -fsSL --retry 4 --retry-delay 5 "${TARGET_URL}/actuator/health"
             echo "Checking simulator and market endpoints..."
-            curl -fsSL --retry 3 --retry-delay 3 "${TARGET_URL}/api/simulator/status" || true
-            curl -fsSL --retry 3 --retry-delay 3 "${TARGET_URL}/api/market-overview" || true
+            curl -fsSL --retry 3 --retry-delay 3 "${TARGET_URL}/api/simulator/status"
+            curl -fsSL --retry 3 --retry-delay 3 "${TARGET_URL}/api/portfolios"
           else
             echo "Local/internal pipeline verification passed."
           fi

@@ -713,10 +713,10 @@ export class DynamicPortfolioService {
           .query(
             `INSERT INTO bff_alerts
                (id, portfolio_id, risk_limit_id, type, severity, title, message, current_value, threshold_value, unit, triggered_at, acknowledged)
-             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'Just now', FALSE
+             SELECT $1::varchar, $2::varchar, $3::varchar, $4::varchar, $5::varchar, $6::varchar, $7::text, $8::numeric, $9::numeric, $10::varchar, 'Just now', FALSE
              WHERE NOT EXISTS (
                SELECT 1 FROM bff_alerts
-               WHERE portfolio_id = $2 AND risk_limit_id = $3 AND acknowledged = FALSE
+               WHERE portfolio_id = $2::varchar AND risk_limit_id = $3::varchar AND acknowledged = FALSE
              )`,
             [
               alert.id,

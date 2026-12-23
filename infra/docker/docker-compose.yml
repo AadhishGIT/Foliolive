@@ -50,9 +50,17 @@ services:
     environment:
       BFF_PORT: 4000
       CORE_API_URL: http://core-api:8080
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-foliolive}
+      POSTGRES_USER: ${POSTGRES_USER:-foliolive_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-foliolive_dev_password}
       SIMULATION_SEED: 42
     depends_on:
-      - core-api
+      postgres:
+        condition: service_healthy
+      core-api:
+        condition: service_started
 
   portfolio-mfe:
     build:
