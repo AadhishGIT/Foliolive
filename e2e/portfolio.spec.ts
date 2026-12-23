@@ -77,7 +77,7 @@ test.describe('Portfolio Micro-Frontend (Holdings Grid & Charts)', () => {
 
   test('displays 100% real stock tickers and zero SYN placeholders in holdings grid', async ({
     page,
-  }) => {
+  }, testInfo) => {
     const grid = page.getByRole('grid');
     await expect(grid).toBeVisible();
 
@@ -108,7 +108,7 @@ test.describe('Portfolio Micro-Frontend (Holdings Grid & Charts)', () => {
 
     // 1. Capture dark theme grid screenshot
     await page.screenshot({
-      path: '/Users/aadhishd/.gemini/antigravity/brain/7254547b-f50b-4f70-8efd-aa690df38140/real_tickers_grid_dark.png',
+      path: testInfo.outputPath('real_tickers_grid_dark.png'),
       fullPage: false,
     });
 
@@ -118,7 +118,7 @@ test.describe('Portfolio Micro-Frontend (Holdings Grid & Charts)', () => {
     });
     await page.waitForTimeout(600);
     await page.screenshot({
-      path: '/Users/aadhishd/.gemini/antigravity/brain/7254547b-f50b-4f70-8efd-aa690df38140/real_tickers_grid_scrolled.png',
+      path: testInfo.outputPath('real_tickers_grid_scrolled.png'),
       fullPage: false,
     });
 
@@ -128,7 +128,7 @@ test.describe('Portfolio Micro-Frontend (Holdings Grid & Charts)', () => {
       await themeBtn.click();
       await page.waitForTimeout(500);
       await page.screenshot({
-        path: '/Users/aadhishd/.gemini/antigravity/brain/7254547b-f50b-4f70-8efd-aa690df38140/real_tickers_grid_light.png',
+        path: testInfo.outputPath('real_tickers_grid_light.png'),
         fullPage: false,
       });
     }

@@ -1,10 +1,11 @@
-import { Router, type Request, type Response } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import { SimulatorControlSchema } from '@foliolive/shared-types';
 import type { MarketSimulator, Sector } from '../simulator';
 import type { RealtimeEngine } from '../realtime-engine';
 import type { LiveMarketService } from '../live-market-service';
-import { DynamicPortfolioService } from '../portfolio-service';
+import type { DynamicPortfolioService } from '../portfolio-service';
+import type { DatabaseService } from '../db';
 import { logger } from '../logger';
 
 const RuleInputSchema = z.object({
@@ -22,18 +23,35 @@ const RuleInputSchema = z.object({
 
 const RuleUpdateSchema = RuleInputSchema.partial();
 
+const asyncHandler =
+  (fn: (req: Request, res: Response) => Promise<void>) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    void fn(req, res).catch(next);
+  };
+
 export function createApiRouter(
   simulator: MarketSimulator,
   realtimeEngine: RealtimeEngine,
-  liveMarketService?: LiveMarketService
+  portfolioService: DynamicPortfolioService,
+  liveMarketService?: LiveMarketService,
+  db?: DatabaseService
 ): Router {
   const router = Router();
-  const portfolioService = new DynamicPortfolioService(simulator, realtimeEngine);
+
+  /**
+   * GET /api/db/status
+   * Reports live PostgreSQL connection and active storage backend.
+   */
+  router.get('/db/status', (_req: Request, res: Response) => {
+    res.json({
+      success: true,
+      data: db ? db.getStatus() : { connected: false, storage: 'memory' },
+      timestamp: new Date().toISOString(),
+    });
+  });
 
   /**
    * GET /api/portfolio-overview/:id
-   * BFF aggregation endpoint: returns portfolio details, live holdings with P&L,
-   * risk metrics snapshot, and active alerts in a single HTTP round-trip.
    */
   router.get('/portfolio-overview/:id', (req: Request, res: Response) => {
     const portfolioId = req.params.id as string;
@@ -76,7 +94,6 @@ export function createApiRouter(
 
   /**
    * GET /api/portfolios
-   * Lists all available portfolios with live summary metrics.
    */
   router.get('/portfolios', (_req: Request, res: Response) => {
     const seenIds = new Set<string>();
@@ -111,54 +128,59 @@ export function createApiRouter(
 
   /**
    * GET /api/portfolios/:id/holdings?count=500&seed=...
-   * Returns full expanded holdings matrix anchored to live market prices.
    */
-  router.get('/portfolios/:id/holdings', (req: Request, res: Response) => {
-    const portfolioId = req.params.id as string;
-    const count = Number(req.query.count) || 500;
-    const seedParam = req.query.seed ? Number(req.query.seed) : undefined;
-    const seed = seedParam && Number.isFinite(seedParam) ? seedParam : undefined;
+  router.get(
+    '/portfolios/:id/holdings',
+    asyncHandler(async (req, res) => {
+      const portfolioId = req.params.id as string;
+      const count = Number(req.query.count) || 500;
+      const seedParam = req.query.seed ? Number(req.query.seed) : undefined;
+      const seed = seedParam && Number.isFinite(seedParam) ? seedParam : undefined;
 
-    const result = portfolioService.getExpandedHoldings(portfolioId, count, seed);
-    res.json({
-      success: true,
-      data: result,
-      timestamp: new Date().toISOString(),
-    });
-  });
+      const result = await portfolioService.getExpandedHoldings(portfolioId, count, seed);
+      res.json({
+        success: true,
+        data: result,
+        timestamp: new Date().toISOString(),
+      });
+    })
+  );
 
   /**
    * GET /api/portfolios/:id/pnl-history?days=250
-   * Returns historical daily P&L time series anchored to live portfolio AUM.
    */
-  router.get('/portfolios/:id/pnl-history', (req: Request, res: Response) => {
-    const portfolioId = req.params.id as string;
-    const days = Number(req.query.days) || 250;
-    const points = portfolioService.getPnLHistory(portfolioId, days);
-    res.json({
-      success: true,
-      data: points,
-      timestamp: new Date().toISOString(),
-    });
-  });
+  router.get(
+    '/portfolios/:id/pnl-history',
+    asyncHandler(async (req, res) => {
+      const portfolioId = req.params.id as string;
+      const days = Number(req.query.days) || 250;
+      const points = await portfolioService.getPnLHistory(portfolioId, days);
+      res.json({
+        success: true,
+        data: points,
+        timestamp: new Date().toISOString(),
+      });
+    })
+  );
 
   /**
    * GET /api/risk/:id
-   * Returns complete dynamic risk analytics computed from actual portfolio holdings.
    */
-  router.get('/risk/:id', (req: Request, res: Response) => {
-    const portfolioId = req.params.id as string;
-    const analytics = portfolioService.getRiskAnalytics(portfolioId);
-    res.json({
-      success: true,
-      data: analytics,
-      timestamp: new Date().toISOString(),
-    });
-  });
+  router.get(
+    '/risk/:id',
+    asyncHandler(async (req, res) => {
+      const portfolioId = req.params.id as string;
+      const analytics = await portfolioService.getRiskAnalytics(portfolioId);
+      res.json({
+        success: true,
+        data: analytics,
+        timestamp: new Date().toISOString(),
+      });
+    })
+  );
 
   /**
    * GET /api/market-overview
-   * Returns all 27 instruments with live prices, 24h change, high/low, and sector breakdown.
    */
   router.get('/market-overview', (_req: Request, res: Response) => {
     const configs = simulator.getInstrumentConfigs();
@@ -191,169 +213,191 @@ export function createApiRouter(
 
   /**
    * GET /api/alerts
-   * Returns live surveillance alerts feed, optionally filtered by ?portfolioId=...
    */
-  router.get('/alerts', (req: Request, res: Response) => {
-    const portfolioId = req.query.portfolioId as string | undefined;
-    const alerts = portfolioService.getAlertsFeed(portfolioId);
+  router.get(
+    '/alerts',
+    asyncHandler(async (req, res) => {
+      const portfolioId = req.query.portfolioId as string | undefined;
+      const alerts = await portfolioService.getAlertsFeed(portfolioId);
 
-    res.json({
-      success: true,
-      data: alerts,
-      timestamp: new Date().toISOString(),
-    });
-  });
+      res.json({
+        success: true,
+        data: alerts,
+        timestamp: new Date().toISOString(),
+      });
+    })
+  );
 
   /**
    * POST /api/alerts/acknowledge-all
    */
-  router.post('/alerts/acknowledge-all', (req: Request, res: Response) => {
-    const portfolioId = (req.body?.portfolioId || req.query.portfolioId) as string | undefined;
-    const acknowledgedBy = (req.body?.acknowledgedBy as string) || 'Lead PM';
-    const alerts = portfolioService.acknowledgeAllAlerts(portfolioId, acknowledgedBy);
+  router.post(
+    '/alerts/acknowledge-all',
+    asyncHandler(async (req, res) => {
+      const portfolioId = (req.body?.portfolioId || req.query.portfolioId) as string | undefined;
+      const acknowledgedBy = (req.body?.acknowledgedBy as string) || 'Lead PM';
+      const alerts = await portfolioService.acknowledgeAllAlerts(portfolioId, acknowledgedBy);
 
-    res.json({
-      success: true,
-      data: alerts,
-      timestamp: new Date().toISOString(),
-    });
-  });
+      res.json({
+        success: true,
+        data: alerts,
+        timestamp: new Date().toISOString(),
+      });
+    })
+  );
 
   /**
    * POST /api/alerts/:id/acknowledge
    */
-  router.post('/alerts/:id/acknowledge', (req: Request, res: Response) => {
-    const id = req.params.id as string;
-    const acknowledgedBy = (req.body?.acknowledgedBy as string) || 'Lead PM';
-    const alert = portfolioService.acknowledgeAlert(id, acknowledgedBy);
+  router.post(
+    '/alerts/:id/acknowledge',
+    asyncHandler(async (req, res) => {
+      const id = req.params.id as string;
+      const acknowledgedBy = (req.body?.acknowledgedBy as string) || 'Lead PM';
+      const alert = await portfolioService.acknowledgeAlert(id, acknowledgedBy);
 
-    if (!alert) {
-      res.status(404).json({
-        success: false,
-        error: { code: 'ALERT_NOT_FOUND', message: `Alert ${id} not found` },
+      if (!alert) {
+        res.status(404).json({
+          success: false,
+          error: { code: 'ALERT_NOT_FOUND', message: `Alert ${id} not found` },
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      res.json({
+        success: true,
+        data: alert,
         timestamp: new Date().toISOString(),
       });
-      return;
-    }
-
-    res.json({
-      success: true,
-      data: alert,
-      timestamp: new Date().toISOString(),
-    });
-  });
+    })
+  );
 
   /**
    * GET /api/alerts/rules?portfolioId=...
    */
-  router.get('/alerts/rules', (req: Request, res: Response) => {
-    const portfolioId = req.query.portfolioId as string | undefined;
-    const rules = portfolioService.getRules(portfolioId);
-    res.json({
-      success: true,
-      data: rules,
-      timestamp: new Date().toISOString(),
-    });
-  });
+  router.get(
+    '/alerts/rules',
+    asyncHandler(async (req, res) => {
+      const portfolioId = req.query.portfolioId as string | undefined;
+      const rules = await portfolioService.getRules(portfolioId);
+      res.json({
+        success: true,
+        data: rules,
+        timestamp: new Date().toISOString(),
+      });
+    })
+  );
 
   /**
    * POST /api/alerts/rules
    */
-  router.post('/alerts/rules', (req: Request, res: Response) => {
-    const parseResult = RuleInputSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      res.status(400).json({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: parseResult.error.errors.map((e) => e.message).join(', '),
-        },
+  router.post(
+    '/alerts/rules',
+    asyncHandler(async (req, res) => {
+      const parseResult = RuleInputSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: parseResult.error.errors.map((e) => e.message).join(', '),
+          },
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const rule = await portfolioService.createRule(parseResult.data);
+      res.status(201).json({
+        success: true,
+        data: rule,
         timestamp: new Date().toISOString(),
       });
-      return;
-    }
-
-    const rule = portfolioService.createRule(parseResult.data);
-    res.status(201).json({
-      success: true,
-      data: rule,
-      timestamp: new Date().toISOString(),
-    });
-  });
+    })
+  );
 
   /**
    * PUT /api/alerts/rules/:id
    */
-  router.put('/alerts/rules/:id', (req: Request, res: Response) => {
-    const id = req.params.id as string;
-    const parseResult = RuleUpdateSchema.safeParse(req.body);
-    if (!parseResult.success) {
-      res.status(400).json({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: parseResult.error.errors.map((e) => e.message).join(', '),
-        },
+  router.put(
+    '/alerts/rules/:id',
+    asyncHandler(async (req, res) => {
+      const id = req.params.id as string;
+      const parseResult = RuleUpdateSchema.safeParse(req.body);
+      if (!parseResult.success) {
+        res.status(400).json({
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: parseResult.error.errors.map((e) => e.message).join(', '),
+          },
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const rule = await portfolioService.updateRule(id, parseResult.data);
+      if (!rule) {
+        res.status(404).json({
+          success: false,
+          error: { code: 'RULE_NOT_FOUND', message: `Rule ${id} not found` },
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      res.json({
+        success: true,
+        data: rule,
         timestamp: new Date().toISOString(),
       });
-      return;
-    }
-
-    const rule = portfolioService.updateRule(id, parseResult.data);
-    if (!rule) {
-      res.status(404).json({
-        success: false,
-        error: { code: 'RULE_NOT_FOUND', message: `Rule ${id} not found` },
-        timestamp: new Date().toISOString(),
-      });
-      return;
-    }
-
-    res.json({
-      success: true,
-      data: rule,
-      timestamp: new Date().toISOString(),
-    });
-  });
+    })
+  );
 
   /**
    * DELETE /api/alerts/rules/:id
    */
-  router.delete('/alerts/rules/:id', (req: Request, res: Response) => {
-    const id = req.params.id as string;
-    const deleted = portfolioService.deleteRule(id);
-    if (!deleted) {
-      res.status(404).json({
-        success: false,
-        error: { code: 'RULE_NOT_FOUND', message: `Rule ${id} not found` },
+  router.delete(
+    '/alerts/rules/:id',
+    asyncHandler(async (req, res) => {
+      const id = req.params.id as string;
+      const deleted = await portfolioService.deleteRule(id);
+      if (!deleted) {
+        res.status(404).json({
+          success: false,
+          error: { code: 'RULE_NOT_FOUND', message: `Rule ${id} not found` },
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      res.json({
+        success: true,
+        data: { id, deleted: true },
         timestamp: new Date().toISOString(),
       });
-      return;
-    }
-
-    res.json({
-      success: true,
-      data: { id, deleted: true },
-      timestamp: new Date().toISOString(),
-    });
-  });
+    })
+  );
 
   /**
    * GET /api/alerts/audit?portfolioId=...
    */
-  router.get('/alerts/audit', (req: Request, res: Response) => {
-    const portfolioId = req.query.portfolioId as string | undefined;
-    const logs = portfolioService.getAuditLogs(portfolioId);
-    res.json({
-      success: true,
-      data: logs,
-      timestamp: new Date().toISOString(),
-    });
-  });
+  router.get(
+    '/alerts/audit',
+    asyncHandler(async (req, res) => {
+      const portfolioId = req.query.portfolioId as string | undefined;
+      const logs = await portfolioService.getAuditLogs(portfolioId);
+      res.json({
+        success: true,
+        data: logs,
+        timestamp: new Date().toISOString(),
+      });
+    })
+  );
 
   /**
    * GET /api/simulator/status
-   * Returns status of the market simulator.
    */
   router.get('/simulator/status', (_req: Request, res: Response) => {
     res.json({
@@ -365,7 +409,6 @@ export function createApiRouter(
 
   /**
    * POST /api/simulator/control
-   * Runtime controls: stress mode, tick interval, shock injection, price reset.
    */
   router.post('/simulator/control', (req: Request, res: Response) => {
     const parseResult = SimulatorControlSchema.safeParse(req.body);
@@ -428,7 +471,6 @@ export function createApiRouter(
 
   /**
    * GET /api/market/live-status
-   * Returns current status of the live financial market data feed.
    */
   router.get('/market/live-status', (_req: Request, res: Response) => {
     res.json({
@@ -442,26 +484,28 @@ export function createApiRouter(
 
   /**
    * POST /api/market/live-sync
-   * Manually triggers an immediate synchronization of real-time quotes from the live market provider.
    */
-  router.post('/market/live-sync', async (_req: Request, res: Response) => {
-    if (!liveMarketService) {
-      res.status(503).json({
-        success: false,
-        error: { code: 'SERVICE_UNAVAILABLE', message: 'Live market service is not available' },
+  router.post(
+    '/market/live-sync',
+    asyncHandler(async (_req, res) => {
+      if (!liveMarketService) {
+        res.status(503).json({
+          success: false,
+          error: { code: 'SERVICE_UNAVAILABLE', message: 'Live market service is not available' },
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const updatedCount = await liveMarketService.syncQuotes();
+      res.json({
+        success: true,
+        message: `Successfully synced ${updatedCount} live market instruments`,
+        data: liveMarketService.getStatus(),
         timestamp: new Date().toISOString(),
       });
-      return;
-    }
-
-    const updatedCount = await liveMarketService.syncQuotes();
-    res.json({
-      success: true,
-      message: `Successfully synced ${updatedCount} live market instruments`,
-      data: liveMarketService.getStatus(),
-      timestamp: new Date().toISOString(),
-    });
-  });
+    })
+  );
 
   return router;
 }

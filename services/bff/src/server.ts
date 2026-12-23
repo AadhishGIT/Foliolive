@@ -25,6 +25,8 @@ import { LiveMarketService } from './live-market-service';
 import rateLimit from 'express-rate-limit';
 import { createAuthRouter } from './routes/auth.routes';
 import { createApiRouter } from './routes/api.routes';
+import { DatabaseService } from './db';
+import { DynamicPortfolioService } from './portfolio-service';
 
 const TelemetryMetricSchema = z.object({
   name: z.string(),
@@ -94,8 +96,10 @@ function processTelemetryMetric(
 export interface BffServerInstance {
   app: express.Application;
   server: http.Server;
+  db: DatabaseService;
   simulator: MarketSimulator;
   realtimeEngine: RealtimeEngine;
+  portfolioService: DynamicPortfolioService;
   wsGateway: WebSocketGateway;
   liveMarketService: LiveMarketService;
   start: (port?: number) => Promise<http.Server>;
@@ -183,11 +187,15 @@ export function createBffServer(options?: {
     }
   });
 
+  // Instantiate PostgreSQL Database Service
+  const db = new DatabaseService();
+
   // Health endpoint
   app.get('/health', (_req: Request, res: Response) => {
     res.json({
       status: 'UP',
       service: 'foliolive-bff',
+      storage: db.isConnected() ? 'postgres' : 'memory',
       uptime: process.uptime(),
       timestamp: new Date().toISOString(),
     });
@@ -265,7 +273,7 @@ export function createBffServer(options?: {
 
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 200,
+    max: parseInt(process.env.API_RATE_LIMIT_MAX || (config.isDev ? '1000' : '200'), 10),
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -281,12 +289,13 @@ export function createBffServer(options?: {
   app.post('/telemetry', telemetryLimiter, handleTelemetry);
   app.post('/api/telemetry', telemetryLimiter, handleTelemetry);
 
-  // Instantiate Simulator and Realtime Engine
+  // Instantiate Simulator, Realtime Engine, and PostgreSQL-backed Portfolio Service
   const simulator = new MarketSimulator(
     options?.seed ?? config.simulator.defaultSeed,
     options?.defaultIntervalMs ?? config.simulator.defaultTickIntervalMs
   );
   const realtimeEngine = new RealtimeEngine(simulator);
+  const portfolioService = new DynamicPortfolioService(simulator, realtimeEngine, db);
 
   // Instantiate Live Financial Market Service (Yahoo Finance / Finnhub)
   const liveMarketService = new LiveMarketService(simulator, config.liveMarket);
@@ -297,8 +306,12 @@ export function createBffServer(options?: {
   // Mount Auth routes: /auth/login, /auth/refresh, /auth/logout, /auth/me, /auth/demo-users
   app.use('/auth', createAuthRouter());
 
-  // Mount Aggregation & Simulator API routes: /api/portfolio-overview, /api/market-overview, etc.
-  app.use('/api', apiLimiter, createApiRouter(simulator, realtimeEngine, liveMarketService));
+  // Mount Aggregation & Simulator API routes
+  app.use(
+    '/api',
+    apiLimiter,
+    createApiRouter(simulator, realtimeEngine, portfolioService, liveMarketService, db)
+  );
 
   // =========================================================================
   // Unified Production Gateway: Single-Link Static Serving & SPA Routing
@@ -375,11 +388,14 @@ export function createBffServer(options?: {
     });
   });
 
-  const start = (port = config.port): Promise<http.Server> => {
+  const start = async (port = config.port): Promise<http.Server> => {
+    await db.connect();
+    await portfolioService.init();
+
     return new Promise((resolve) => {
       server.listen(port, config.host, () => {
         logger.info(
-          { port, host: config.host },
+          { port, host: config.host, storage: db.isConnected() ? 'postgres' : 'memory' },
           `Foliolive BFF & WebSocket Server listening on http://${config.host}:${port}`
         );
         simulator.start();
@@ -389,23 +405,26 @@ export function createBffServer(options?: {
     });
   };
 
-  const stop = (): Promise<void> => {
-    return new Promise((resolve) => {
-      liveMarketService.stop();
-      simulator.stop();
-      wsGateway.close();
+  const stop = async (): Promise<void> => {
+    liveMarketService.stop();
+    simulator.stop();
+    wsGateway.close();
+    await new Promise<void>((resolve) => {
       server.close(() => {
-        logger.info('Foliolive BFF server stopped');
         resolve();
       });
     });
+    await db.close();
+    logger.info('Foliolive BFF server stopped');
   };
 
   return {
     app,
     server,
+    db,
     simulator,
     realtimeEngine,
+    portfolioService,
     wsGateway,
     liveMarketService,
     start,

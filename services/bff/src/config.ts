@@ -15,6 +15,18 @@ export const config = {
   // Core API URL
   coreApiUrl: process.env.CORE_API_URL || 'http://localhost:8080',
 
+  // PostgreSQL 16 Database
+  postgres: {
+    enabled: process.env.POSTGRES_ENABLED !== 'false',
+    connectionString: process.env.DATABASE_URL || '',
+    host: process.env.POSTGRES_HOST || 'localhost',
+    port: parseInt(process.env.POSTGRES_PORT || '5432', 10),
+    database: process.env.POSTGRES_DB || 'foliolive',
+    user: process.env.POSTGRES_USER || 'foliolive_user',
+    password: process.env.POSTGRES_PASSWORD || 'foliolive_dev_password',
+    ssl: process.env.POSTGRES_SSL === 'true',
+  },
+
   // JWT configuration
   jwt: {
     secret:

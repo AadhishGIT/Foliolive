@@ -7,6 +7,8 @@ import {
 } from '@foliolive/shared-types';
 import type { MarketSimulator } from './simulator';
 import type { RealtimeEngine } from './realtime-engine';
+import type { DatabaseService } from './db';
+import { logger } from './logger';
 
 function mulberry32(a: number) {
   return function () {
@@ -108,6 +110,12 @@ export interface AuditRecord {
   limitThreshold: string;
   outcome: 'RECOVERED_NATURAL' | 'ACKNOWLEDGED_PM' | 'PORTFOLIO_REBALANCED';
 }
+
+const PRIMARY_PORTFOLIOS = [
+  'port_global_alpha_01',
+  'port_macro_hedge_02',
+  'port_tech_growth_03',
+] as const;
 
 const SECTOR_META: Record<
   string,
@@ -231,16 +239,16 @@ const BASE_CORRELATION_MATRIX = [
 ];
 
 const CORE_CANONICAL_LOTS: Record<number, { qty: number; entry: number }> = {
-  0: { qty: 50000, entry: 315.0 }, // AAPL
-  1: { qty: 35000, entry: 490.0 }, // MSFT
-  2: { qty: 80000, entry: 195.0 }, // NVDA
-  3: { qty: 40000, entry: 300.0 }, // GOOGL
-  4: { qty: 45000, entry: 235.0 }, // AMZN
-  5: { qty: 30000, entry: 310.0 }, // JPM
-  6: { qty: 12000, entry: 1180.0 }, // LLY
-  7: { qty: 35000, entry: 165.0 }, // XOM
-  8: { qty: 15000, entry: 380.0 }, // UNH
-  9: { qty: 25000, entry: 375.0 }, // V
+  0: { qty: 50000, entry: 315.0 },
+  1: { qty: 35000, entry: 490.0 },
+  2: { qty: 80000, entry: 195.0 },
+  3: { qty: 40000, entry: 300.0 },
+  4: { qty: 45000, entry: 235.0 },
+  5: { qty: 30000, entry: 310.0 },
+  6: { qty: 12000, entry: 1180.0 },
+  7: { qty: 35000, entry: 165.0 },
+  8: { qty: 15000, entry: 380.0 },
+  9: { qty: 25000, entry: 375.0 },
 };
 
 function formatCurrency(val: number): string {
@@ -251,18 +259,317 @@ function formatCurrency(val: number): string {
 export class DynamicPortfolioService {
   private simulator: MarketSimulator;
   private realtimeEngine: RealtimeEngine;
-  private rules: Map<string, RiskLimitRule> = new Map();
-  private alerts: Map<string, AlertFeedItem> = new Map();
-  private auditLogs: AuditRecord[] = [];
+  private db?: DatabaseService;
 
-  constructor(simulator: MarketSimulator, realtimeEngine: RealtimeEngine) {
+  // In-memory fallback maps (used only when PostgreSQL is unavailable)
+  private memRules: Map<string, RiskLimitRule> = new Map();
+  private memAlerts: Map<string, AlertFeedItem> = new Map();
+  private memAuditLogs: AuditRecord[] = [];
+  private basePriceMap: Map<string, number> = new Map();
+  private initialized = false;
+
+  constructor(simulator: MarketSimulator, realtimeEngine: RealtimeEngine, db?: DatabaseService) {
     this.simulator = simulator;
     this.realtimeEngine = realtimeEngine;
-    this.initializeRulesAndAlerts();
+    this.db = db;
+
+    for (const inst of REAL_INSTRUMENT_CATALOG) {
+      this.basePriceMap.set(inst.sym, inst.basePrice);
+    }
+
+    this.initializeInMemoryDefaults();
     this.hookLiveAlerts();
   }
 
-  private initializeRulesAndAlerts(): void {
+  private isDbReady(): boolean {
+    return Boolean(this.db && this.db.isConnected());
+  }
+
+  /**
+   * Idempotently seeds PostgreSQL tables when empty, preserving any existing
+   * user modifications (rules, alert acknowledgements, audit history).
+   */
+  public async init(): Promise<void> {
+    if (this.initialized) return;
+    this.initialized = true;
+
+    if (!this.isDbReady() || !this.db) {
+      logger.info('DynamicPortfolioService initialized in memory mode');
+      return;
+    }
+
+    try {
+      await this.seedInstrumentsIfNeeded();
+      await this.seedPortfoliosIfNeeded();
+      await this.seedHoldingsIfNeeded();
+      await this.seedPnLHistoryIfNeeded();
+      await this.seedVarHistoryIfNeeded();
+      await this.seedRulesIfNeeded();
+      await this.seedAlertsAndAuditIfNeeded();
+      logger.info('DynamicPortfolioService initialized with PostgreSQL persistence');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error({ err: msg }, 'Failed to seed PostgreSQL tables');
+    }
+  }
+
+  private async seedInstrumentsIfNeeded(): Promise<void> {
+    if (!this.db) return;
+    const countRes = await this.db.query<{ cnt: string }>(
+      'SELECT COUNT(*) AS cnt FROM instruments'
+    );
+    const existingCount = Number(countRes.rows[0]?.cnt ?? 0);
+    if (existingCount >= REAL_INSTRUMENT_CATALOG.length) return;
+
+    const batchSize = 100;
+    for (let i = 0; i < REAL_INSTRUMENT_CATALOG.length; i += batchSize) {
+      const chunk = REAL_INSTRUMENT_CATALOG.slice(i, i + batchSize);
+      const values: unknown[] = [];
+      const placeholders = chunk
+        .map((inst, idx) => {
+          const base = idx * 6;
+          values.push(inst.sym, inst.name, inst.assetClass, inst.sector, 'USD', inst.basePrice);
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`;
+        })
+        .join(', ');
+
+      await this.db.query(
+        `INSERT INTO instruments (symbol, name, asset_class, sector, currency, base_price)
+         VALUES ${placeholders}
+         ON CONFLICT (symbol) DO UPDATE SET base_price = EXCLUDED.base_price`,
+        values
+      );
+    }
+    logger.info(
+      { count: REAL_INSTRUMENT_CATALOG.length },
+      'Seeded instruments table in PostgreSQL'
+    );
+  }
+
+  private async seedPortfoliosIfNeeded(): Promise<void> {
+    if (!this.db) return;
+    const portfolios = [
+      {
+        id: 'port_global_alpha_01',
+        name: 'Global Multi-Asset Alpha Fund',
+        description: 'Flagship institutional fund spanning equities, fixed income, and commodities',
+        cashBalance: 8420000.0,
+      },
+      {
+        id: 'port_macro_hedge_02',
+        name: 'Macro Discretionary Hedge',
+        description: 'Global macro strategy focused on rates, equities, and commodities',
+        cashBalance: 12500000.0,
+      },
+      {
+        id: 'port_tech_growth_03',
+        name: 'Tech Growth Alpha',
+        description: 'High-conviction active technology equity portfolio',
+        cashBalance: 4200000.0,
+      },
+    ];
+
+    for (const p of portfolios) {
+      await this.db.query(
+        `INSERT INTO portfolios (id, name, description, currency, cash_balance)
+         VALUES ($1, $2, $3, 'USD', $4)
+         ON CONFLICT (id) DO NOTHING`,
+        [p.id, p.name, p.description, p.cashBalance]
+      );
+    }
+  }
+
+  private async seedHoldingsIfNeeded(): Promise<void> {
+    if (!this.db) return;
+    const countRes = await this.db.query<{ cnt: string }>(
+      'SELECT COUNT(*) AS cnt FROM bff_portfolio_holdings'
+    );
+    if (Number(countRes.rows[0]?.cnt ?? 0) > 0) return;
+
+    for (const portfolioId of PRIMARY_PORTFOLIOS) {
+      const built = this.buildExpandedHoldingsSync(portfolioId, 500);
+      const batchSize = 100;
+      for (let i = 0; i < built.holdings.length; i += batchSize) {
+        const chunk = built.holdings.slice(i, i + batchSize);
+        const values: unknown[] = [];
+        const placeholders = chunk
+          .map((h, idx) => {
+            const base = idx * 12;
+            values.push(
+              h.id,
+              portfolioId,
+              i + idx,
+              h.symbol,
+              h.name,
+              h.sector,
+              h.assetClass,
+              h.quantity,
+              h.entryPrice,
+              h.markPrice,
+              h.prevClose,
+              h.currency
+            );
+            return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12})`;
+          })
+          .join(', ');
+
+        await this.db.query(
+          `INSERT INTO bff_portfolio_holdings
+             (id, portfolio_id, sort_order, symbol, name, sector, asset_class, quantity, entry_price, mark_price, prev_close, currency)
+           VALUES ${placeholders}
+           ON CONFLICT (portfolio_id, id) DO NOTHING`,
+          values
+        );
+      }
+    }
+    logger.info('Seeded bff_portfolio_holdings (500 x 3 portfolios) in PostgreSQL');
+  }
+
+  private async seedPnLHistoryIfNeeded(): Promise<void> {
+    if (!this.db) return;
+    const countRes = await this.db.query<{ cnt: string }>(
+      'SELECT COUNT(*) AS cnt FROM bff_pnl_history'
+    );
+    if (Number(countRes.rows[0]?.cnt ?? 0) > 0) return;
+
+    for (const portfolioId of PRIMARY_PORTFOLIOS) {
+      const points = this.generatePnLHistorySync(portfolioId, 250);
+      const values: unknown[] = [];
+      const placeholders = points
+        .map((p, idx) => {
+          const base = idx * 5;
+          values.push(portfolioId, p.dateStr, p.cumulativePnL, p.dailyPnL, p.totalAUM);
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5})`;
+        })
+        .join(', ');
+
+      if (points.length > 0) {
+        await this.db.query(
+          `INSERT INTO bff_pnl_history (portfolio_id, trade_date, cumulative_pnl, daily_pnl, total_aum)
+           VALUES ${placeholders}
+           ON CONFLICT (portfolio_id, trade_date) DO NOTHING`,
+          values
+        );
+      }
+    }
+    logger.info('Seeded bff_pnl_history in PostgreSQL');
+  }
+
+  private async seedVarHistoryIfNeeded(): Promise<void> {
+    if (!this.db) return;
+    const countRes = await this.db.query<{ cnt: string }>(
+      'SELECT COUNT(*) AS cnt FROM bff_var_history'
+    );
+    if (Number(countRes.rows[0]?.cnt ?? 0) > 0) return;
+
+    for (const portfolioId of PRIMARY_PORTFOLIOS) {
+      const expanded = this.buildExpandedHoldingsSync(portfolioId, 500);
+      const varPoints = this.generateVarHistorySync(portfolioId, expanded);
+      const values: unknown[] = [];
+      const placeholders = varPoints
+        .map((p, idx) => {
+          const base = idx * 7;
+          values.push(
+            portfolioId,
+            p.dateStr,
+            p.dailyReturnPercent,
+            p.var95Percent,
+            p.var99Percent,
+            p.isBreach95,
+            p.isBreach99
+          );
+          return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7})`;
+        })
+        .join(', ');
+
+      if (varPoints.length > 0) {
+        await this.db.query(
+          `INSERT INTO bff_var_history
+             (portfolio_id, trade_date, daily_return_percent, var95_percent, var99_percent, is_breach_95, is_breach_99)
+           VALUES ${placeholders}
+           ON CONFLICT (portfolio_id, trade_date) DO NOTHING`,
+          values
+        );
+      }
+    }
+    logger.info('Seeded bff_var_history in PostgreSQL');
+  }
+
+  private async seedRulesIfNeeded(): Promise<void> {
+    if (!this.db) return;
+    const countRes = await this.db.query<{ cnt: string }>(
+      'SELECT COUNT(*) AS cnt FROM bff_risk_limit_rules'
+    );
+    if (Number(countRes.rows[0]?.cnt ?? 0) > 0) return;
+
+    for (const r of this.memRules.values()) {
+      await this.db.query(
+        `INSERT INTO bff_risk_limit_rules (id, portfolio_id, name, type, target, threshold, unit)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (id) DO NOTHING`,
+        [r.id, r.portfolioId, r.name, r.type, r.target, r.threshold, r.unit]
+      );
+    }
+    logger.info('Seeded bff_risk_limit_rules in PostgreSQL');
+  }
+
+  private async seedAlertsAndAuditIfNeeded(): Promise<void> {
+    if (!this.db) return;
+    const alertCnt = await this.db.query<{ cnt: string }>('SELECT COUNT(*) AS cnt FROM bff_alerts');
+    if (Number(alertCnt.rows[0]?.cnt ?? 0) === 0) {
+      for (const a of this.memAlerts.values()) {
+        await this.db.query(
+          `INSERT INTO bff_alerts
+             (id, portfolio_id, type, severity, title, message, current_value, threshold_value, unit, triggered_at, acknowledged, acknowledged_by, acknowledged_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            a.id,
+            a.portfolioId,
+            'SURVEILLANCE_MONITOR',
+            a.severity,
+            a.title,
+            a.message,
+            a.currentValue,
+            a.thresholdValue,
+            a.unit,
+            a.triggeredAt,
+            a.acknowledged,
+            a.acknowledgedBy ?? null,
+            a.acknowledgedAt ?? null,
+          ]
+        );
+      }
+      logger.info('Seeded bff_alerts in PostgreSQL');
+    }
+
+    const auditCnt = await this.db.query<{ cnt: string }>(
+      'SELECT COUNT(*) AS cnt FROM bff_alert_audit_logs'
+    );
+    if (Number(auditCnt.rows[0]?.cnt ?? 0) === 0) {
+      for (const l of this.memAuditLogs) {
+        await this.db.query(
+          `INSERT INTO bff_alert_audit_logs
+             (id, portfolio_id, policy_name, triggered_at, resolved_at, peak_value, limit_threshold, outcome)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            l.id,
+            l.portfolioId,
+            l.policyName,
+            l.triggeredAt,
+            l.resolvedAt,
+            l.peakValue,
+            l.limitThreshold,
+            l.outcome,
+          ]
+        );
+      }
+      logger.info('Seeded bff_alert_audit_logs in PostgreSQL');
+    }
+  }
+
+  private initializeInMemoryDefaults(): void {
     const initialRules: Omit<RiskLimitRule, 'currentValue' | 'status'>[] = [
       {
         id: 'lim_01',
@@ -303,16 +610,18 @@ export class DynamicPortfolioService {
     ];
 
     for (const r of initialRules) {
-      this.rules.set(r.id, { ...r, currentValue: 0, status: 'NORMAL' });
+      this.memRules.set(r.id, { ...r, currentValue: 0, status: 'NORMAL' });
     }
 
-    // Seed initial dynamic surveillance alerts evaluated from live portfolio state
-    const risk = this.getRiskAnalytics('port_global_alpha_01');
+    const risk = this.computeRiskAnalyticsFromHoldings(
+      'port_global_alpha_01',
+      this.buildExpandedHoldingsSync('port_global_alpha_01', 500)
+    );
     const techExposure =
       risk.sectorExposures.find((s) => s.name === 'Technology')?.portfolioWeight ?? 0;
     const topAsset = risk.topHoldings[0];
 
-    this.alerts.set('alt_01', {
+    this.memAlerts.set('alt_01', {
       id: 'alt_01',
       title: 'VaR 95% Ceiling Monitor',
       message: `Parametric VaR reached ${formatCurrency(risk.parametricVaR95)} on ${formatCurrency(risk.portfolioAUM)} AUM`,
@@ -325,7 +634,7 @@ export class DynamicPortfolioService {
       acknowledged: false,
     });
 
-    this.alerts.set('alt_02', {
+    this.memAlerts.set('alt_02', {
       id: 'alt_02',
       title: 'Single Asset Concentration Monitor',
       message: `${topAsset?.symbol ?? 'MSFT'} allocation is ${(topAsset?.weight ?? 0).toFixed(2)}% vs 15.0% mandate cap`,
@@ -338,7 +647,7 @@ export class DynamicPortfolioService {
       acknowledged: false,
     });
 
-    this.alerts.set('alt_03', {
+    this.memAlerts.set('alt_03', {
       id: 'alt_03',
       title: 'Tech Sector Exposure Summary',
       message: `Technology sector allocation is ${techExposure.toFixed(1)}% (policy cap 40.0%)`,
@@ -353,7 +662,7 @@ export class DynamicPortfolioService {
       acknowledgedAt: new Date(Date.now() - 3600_000).toISOString(),
     });
 
-    this.auditLogs = [
+    this.memAuditLogs = [
       {
         id: 'aud_01',
         portfolioId: 'port_global_alpha_01',
@@ -399,33 +708,91 @@ export class DynamicPortfolioService {
 
   private hookLiveAlerts(): void {
     this.realtimeEngine.onAlertFired((alert) => {
-      if (this.alerts.has(alert.id)) return;
-      this.alerts.set(alert.id, {
-        id: alert.id,
-        title: alert.title,
-        message: alert.message,
-        severity: alert.severity,
-        portfolioId: alert.portfolioId,
-        currentValue: alert.currentValue,
-        thresholdValue: alert.thresholdValue,
-        unit: alert.unit || '%',
-        triggeredAt: 'Just now',
-        acknowledged: false,
-      });
+      if (this.isDbReady() && this.db) {
+        void this.db
+          .query(
+            `INSERT INTO bff_alerts
+               (id, portfolio_id, risk_limit_id, type, severity, title, message, current_value, threshold_value, unit, triggered_at, acknowledged)
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'Just now', FALSE
+             WHERE NOT EXISTS (
+               SELECT 1 FROM bff_alerts
+               WHERE portfolio_id = $2 AND risk_limit_id = $3 AND acknowledged = FALSE
+             )`,
+            [
+              alert.id,
+              alert.portfolioId,
+              alert.ruleId,
+              alert.type,
+              alert.severity,
+              alert.title,
+              alert.message,
+              alert.currentValue,
+              alert.thresholdValue,
+              alert.unit || '%',
+            ]
+          )
+          .catch((err) => logger.warn({ err: err.message }, 'Failed to persist fired alert'));
+      }
+
+      if (!this.memAlerts.has(alert.id)) {
+        this.memAlerts.set(alert.id, {
+          id: alert.id,
+          title: alert.title,
+          message: alert.message,
+          severity: alert.severity,
+          portfolioId: alert.portfolioId,
+          currentValue: alert.currentValue,
+          thresholdValue: alert.thresholdValue,
+          unit: alert.unit || '%',
+          triggeredAt: 'Just now',
+          acknowledged: false,
+        });
+      }
     });
 
     this.realtimeEngine.onAlertCleared((cleared) => {
-      const existing = this.alerts.get(cleared.alertId);
+      const resolvedAt = new Date(cleared.clearedAt).toISOString().replace('T', ' ').slice(0, 19);
+      const existing = this.memAlerts.get(cleared.alertId);
+      const auditId = `aud_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+
+      if (this.isDbReady() && this.db) {
+        void this.db
+          .query(
+            `UPDATE bff_alerts
+             SET acknowledged = TRUE, acknowledged_by = 'System Clear', acknowledged_at = $2
+             WHERE id = $1`,
+            [cleared.alertId, cleared.clearedAt]
+          )
+          .catch((err) => logger.warn({ err: err.message }, 'Failed to clear alert in DB'));
+
+        void this.db
+          .query(
+            `INSERT INTO bff_alert_audit_logs
+               (id, portfolio_id, policy_name, triggered_at, resolved_at, peak_value, limit_threshold, outcome)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'RECOVERED_NATURAL')`,
+            [
+              auditId,
+              cleared.portfolioId,
+              existing?.title ?? 'Risk Threshold Breach',
+              existing?.triggeredAt ?? 'Live',
+              resolvedAt,
+              `${cleared.currentValue}${existing?.unit ?? ''}`,
+              `${cleared.thresholdValue}${existing?.unit ?? ''}`,
+            ]
+          )
+          .catch((err) => logger.warn({ err: err.message }, 'Failed to insert audit log in DB'));
+      }
+
       if (existing) {
         existing.acknowledged = true;
         existing.acknowledgedBy = 'System Clear';
         existing.acknowledgedAt = cleared.clearedAt;
-        this.auditLogs.unshift({
-          id: `aud_${Date.now()}`,
+        this.memAuditLogs.unshift({
+          id: auditId,
           portfolioId: cleared.portfolioId,
           policyName: existing.title,
           triggeredAt: existing.triggeredAt,
-          resolvedAt: new Date(cleared.clearedAt).toISOString().replace('T', ' ').slice(0, 19),
+          resolvedAt,
           peakValue: `${existing.currentValue}${existing.unit}`,
           limitThreshold: `${existing.thresholdValue}${existing.unit}`,
           outcome: 'RECOVERED_NATURAL',
@@ -434,100 +801,59 @@ export class DynamicPortfolioService {
     });
   }
 
-  public getExpandedHoldings(
+  private overlayLivePrices(
     portfolioId: string,
-    count = 500,
-    seedOverride?: number
-  ): {
-    portfolioId: string;
-    cashBalance: number;
-    totalMarketValue: number;
-    totalAUM: number;
-    totalUnrealizedPnL: number;
-    totalDailyChange: number;
-    holdings: HoldingPosition[];
-    updatedAt: string;
-  } {
-    const portfolio = this.realtimeEngine.getPortfolio(portfolioId);
-    const cashBalance = portfolio?.cashBalance ?? 8_420_000;
-    const seed = seedOverride ?? getPortfolioSeed(portfolioId);
-    const rng = mulberry32(seed);
-    const catalogLen = REAL_INSTRUMENT_CATALOG.length;
-    const safeCount = Math.max(1, Math.min(20000, count));
-    const holdings: HoldingPosition[] = [];
+    cashBalance: number,
+    rawHoldings: Array<{
+      id: string;
+      symbol: string;
+      name: string;
+      sector: InstrumentSector;
+      assetClass: InstrumentAssetClass;
+      quantity: number;
+      entryPrice: number;
+      markPrice: number;
+      prevClose: number;
+      currency: string;
+    }>
+  ) {
     const nowIso = new Date().toISOString();
-
     let runningTotalValue = 0;
     let totalUnrealizedPnL = 0;
     let totalDailyChange = 0;
 
-    for (let i = 0; i < safeCount; i++) {
-      const catalogIndex = i % catalogLen;
-      const inst = REAL_INSTRUMENT_CATALOG[catalogIndex]!;
-      const tranche = Math.floor(i / catalogLen) + 1;
-
-      const symbol = tranche === 1 ? inst.sym : `${inst.sym}-T${String(tranche).padStart(2, '0')}`;
-      const name = tranche === 1 ? inst.name : `${inst.name} (Tranche ${tranche})`;
-
-      const liveTick = this.simulator.getLastTick(inst.sym);
-      const anchorPrice =
+    const holdings: HoldingPosition[] = rawHoldings.map((h) => {
+      const liveTick = this.simulator.getLastTick(h.symbol);
+      const basePrice = this.basePriceMap.get(h.symbol) || h.markPrice;
+      const markPrice =
         liveTick && liveTick.price > 0
-          ? Math.max(inst.basePrice * 0.85, Math.min(inst.basePrice * 1.15, liveTick.price))
-          : inst.basePrice;
-
-      let qty: number;
-      let markPrice: number;
-      let entryPrice: number;
-      const canonical = CORE_CANONICAL_LOTS[i];
-
-      if (canonical) {
-        qty = canonical.qty;
-        markPrice = +anchorPrice.toFixed(2);
-        entryPrice = canonical.entry;
-      } else {
-        if (inst.basePrice > 1000) {
-          qty = Math.floor(500 + rng() * 1500);
-        } else if (inst.basePrice > 300) {
-          qty = Math.floor(1500 + rng() * 8000);
-        } else if (inst.basePrice > 50) {
-          qty = Math.floor(4000 + rng() * 25000);
-        } else {
-          qty = Math.floor(10000 + rng() * 50000);
-        }
-
-        const priceVariation = (rng() - 0.49) * 0.04;
-        markPrice = +(anchorPrice * (1 + priceVariation)).toFixed(2);
-
-        const costOffset = (rng() - 0.46) * 0.16;
-        entryPrice = +(markPrice * (1 - costOffset)).toFixed(2);
-        if (entryPrice <= 0) entryPrice = +(markPrice * 0.95).toFixed(2);
-      }
-
+          ? +Math.max(basePrice * 0.85, Math.min(basePrice * 1.15, liveTick.price)).toFixed(2)
+          : +h.markPrice.toFixed(2);
       const prevClose =
-        liveTick && liveTick.previousClose > 0 && tranche === 1 && canonical
+        liveTick && liveTick.previousClose > 0 && h.prevClose > 0 && !h.symbol.includes('-T')
           ? +liveTick.previousClose.toFixed(2)
-          : +(markPrice * (1 - (rng() * 0.03 - 0.015))).toFixed(2);
+          : +h.prevClose.toFixed(2);
+
       const dailyChange = +(markPrice - prevClose).toFixed(2);
       const dailyChangePercent = prevClose > 0 ? +((dailyChange / prevClose) * 100).toFixed(2) : 0;
-
-      const marketValue = +(qty * markPrice).toFixed(2);
-      const costBasis = +(qty * entryPrice).toFixed(2);
+      const marketValue = +(h.quantity * markPrice).toFixed(2);
+      const costBasis = +(h.quantity * h.entryPrice).toFixed(2);
       const unrealizedPnL = +(marketValue - costBasis).toFixed(2);
       const unrealizedPnLPercent =
         costBasis > 0 ? +((unrealizedPnL / costBasis) * 100).toFixed(2) : 0;
 
       runningTotalValue += marketValue;
       totalUnrealizedPnL += unrealizedPnL;
-      totalDailyChange += dailyChange * qty;
+      totalDailyChange += dailyChange * h.quantity;
 
-      holdings.push({
-        id: `pos_${String(i + 1).padStart(5, '0')}`,
-        symbol,
-        name,
-        sector: inst.sector as InstrumentSector,
-        assetClass: inst.assetClass,
-        quantity: qty,
-        entryPrice,
+      return {
+        id: h.id,
+        symbol: h.symbol,
+        name: h.name,
+        sector: h.sector,
+        assetClass: h.assetClass,
+        quantity: h.quantity,
+        entryPrice: h.entryPrice,
         markPrice,
         prevClose,
         marketValue,
@@ -536,10 +862,10 @@ export class DynamicPortfolioService {
         dailyChange,
         dailyChangePercent,
         weightPercent: 0,
-        currency: 'USD',
+        currency: h.currency,
         lastUpdated: nowIso,
-      });
-    }
+      };
+    });
 
     const denom = runningTotalValue || 1;
     for (const h of holdings) {
@@ -558,8 +884,133 @@ export class DynamicPortfolioService {
     };
   }
 
-  public getPnLHistory(portfolioId: string, days = 250): PnLPoint[] {
-    const expanded = this.getExpandedHoldings(portfolioId, 500);
+  private buildExpandedHoldingsSync(portfolioId: string, count = 500, seedOverride?: number) {
+    const portfolio = this.realtimeEngine.getPortfolio(portfolioId);
+    const cashBalance = portfolio?.cashBalance ?? 8_420_000;
+    const seed = seedOverride ?? getPortfolioSeed(portfolioId);
+    const rng = mulberry32(seed);
+    const catalogLen = REAL_INSTRUMENT_CATALOG.length;
+    const safeCount = Math.max(1, Math.min(20000, count));
+
+    const raw = [];
+    for (let i = 0; i < safeCount; i++) {
+      const inst = REAL_INSTRUMENT_CATALOG[i % catalogLen]!;
+      const tranche = Math.floor(i / catalogLen) + 1;
+      const symbol = tranche === 1 ? inst.sym : `${inst.sym}-T${String(tranche).padStart(2, '0')}`;
+      const name = tranche === 1 ? inst.name : `${inst.name} (Tranche ${tranche})`;
+      const canonical = CORE_CANONICAL_LOTS[i];
+
+      let qty: number;
+      let markPrice: number;
+      let entryPrice: number;
+
+      if (canonical) {
+        qty = canonical.qty;
+        markPrice = inst.basePrice;
+        entryPrice = canonical.entry;
+      } else {
+        if (inst.basePrice > 1000) qty = Math.floor(500 + rng() * 1500);
+        else if (inst.basePrice > 300) qty = Math.floor(1500 + rng() * 8000);
+        else if (inst.basePrice > 50) qty = Math.floor(4000 + rng() * 25000);
+        else qty = Math.floor(10000 + rng() * 50000);
+
+        markPrice = +(inst.basePrice * (1 + (rng() - 0.49) * 0.04)).toFixed(2);
+        entryPrice = +(markPrice * (1 - (rng() - 0.46) * 0.16)).toFixed(2);
+        if (entryPrice <= 0) entryPrice = +(markPrice * 0.95).toFixed(2);
+      }
+
+      const prevClose = +(markPrice * (1 - (rng() * 0.03 - 0.015))).toFixed(2);
+
+      raw.push({
+        id: `pos_${String(i + 1).padStart(5, '0')}`,
+        symbol,
+        name,
+        sector: inst.sector as InstrumentSector,
+        assetClass: inst.assetClass,
+        quantity: qty,
+        entryPrice,
+        markPrice,
+        prevClose,
+        currency: 'USD',
+      });
+    }
+
+    return this.overlayLivePrices(portfolioId, cashBalance, raw);
+  }
+
+  public async getExpandedHoldings(portfolioId: string, count = 500, seedOverride?: number) {
+    if (this.isDbReady() && this.db && seedOverride === undefined) {
+      const portRes = await this.db.query<{ cash_balance: string }>(
+        'SELECT cash_balance FROM portfolios WHERE id = $1',
+        [portfolioId]
+      );
+      const cashBalance = Number(
+        portRes.rows[0]?.cash_balance ??
+          this.realtimeEngine.getPortfolio(portfolioId)?.cashBalance ??
+          8_420_000
+      );
+
+      const safeCount = Math.max(1, Math.min(20000, count));
+      const rowsRes = await this.db.query<{
+        id: string;
+        symbol: string;
+        name: string;
+        sector: InstrumentSector;
+        asset_class: InstrumentAssetClass;
+        quantity: string;
+        entry_price: string;
+        mark_price: string;
+        prev_close: string;
+        currency: string;
+      }>(
+        `SELECT id, symbol, name, sector, asset_class, quantity, entry_price, mark_price, prev_close, currency
+         FROM bff_portfolio_holdings
+         WHERE portfolio_id = $1
+         ORDER BY sort_order ASC
+         LIMIT $2`,
+        [portfolioId, Math.min(safeCount, 500)]
+      );
+
+      if (rowsRes.rows.length > 0) {
+        const baseHoldings = rowsRes.rows.map((r) => ({
+          id: r.id,
+          symbol: r.symbol,
+          name: r.name,
+          sector: r.sector,
+          assetClass: r.asset_class,
+          quantity: Number(r.quantity),
+          entryPrice: Number(r.entry_price),
+          markPrice: Number(r.mark_price),
+          prevClose: Number(r.prev_close),
+          currency: r.currency,
+        }));
+
+        if (safeCount <= baseHoldings.length) {
+          return this.overlayLivePrices(portfolioId, cashBalance, baseHoldings.slice(0, safeCount));
+        }
+
+        // For 10k stress mode: expand from DB-backed base rows with sub-account institutional tranches
+        const expanded = [...baseHoldings];
+        const baseLen = baseHoldings.length;
+        for (let i = baseLen; i < safeCount; i++) {
+          const src = baseHoldings[i % baseLen]!;
+          const tranche = Math.floor(i / baseLen) + 1;
+          expanded.push({
+            ...src,
+            id: `pos_${String(i + 1).padStart(5, '0')}`,
+            symbol: `${src.symbol}-T${String(tranche).padStart(2, '0')}`,
+            name: `${src.name} (Tranche ${tranche})`,
+          });
+        }
+        return this.overlayLivePrices(portfolioId, cashBalance, expanded);
+      }
+    }
+
+    return this.buildExpandedHoldingsSync(portfolioId, count, seedOverride);
+  }
+
+  private generatePnLHistorySync(portfolioId: string, days = 250): PnLPoint[] {
+    const expanded = this.buildExpandedHoldingsSync(portfolioId, 500);
     const initialAUM = expanded.totalAUM;
     const rng = mulberry32(getPortfolioSeed(portfolioId) * 97 + 12345);
     const points: PnLPoint[] = [];
@@ -571,11 +1022,8 @@ export class DynamicPortfolioService {
       const d = new Date(now);
       d.setDate(d.getDate() - i);
       if (d.getDay() === 0 || d.getDay() === 6) continue;
-
-      const dailyReturn = (rng() - 0.48) * 0.015;
-      const dailyPnL = initialAUM * dailyReturn;
+      const dailyPnL = initialAUM * ((rng() - 0.48) * 0.015);
       runningPnL += dailyPnL;
-
       points.push({
         dateStr: d.toISOString().split('T')[0] ?? '',
         cumulativePnL: Math.round(runningPnL),
@@ -583,17 +1031,82 @@ export class DynamicPortfolioService {
         totalAUM: Math.round(initialAUM + runningPnL),
       });
     }
-
     return points;
   }
 
-  public getRiskAnalytics(portfolioId: string): RiskAnalyticsResponse {
-    const expanded = this.getExpandedHoldings(portfolioId, 500);
-    const { holdings, totalMarketValue, totalAUM, cashBalance } = expanded;
+  public async getPnLHistory(portfolioId: string, days = 250): Promise<PnLPoint[]> {
+    if (this.isDbReady() && this.db) {
+      const res = await this.db.query<{
+        trade_date: Date | string;
+        cumulative_pnl: string;
+        daily_pnl: string;
+        total_aum: string;
+      }>(
+        `SELECT trade_date, cumulative_pnl, daily_pnl, total_aum
+         FROM bff_pnl_history
+         WHERE portfolio_id = $1
+         ORDER BY trade_date ASC
+         LIMIT $2`,
+        [portfolioId, Math.max(30, Math.min(500, days))]
+      );
+
+      if (res.rows.length > 0) {
+        return res.rows.map((r) => ({
+          dateStr:
+            r.trade_date instanceof Date
+              ? (r.trade_date.toISOString().split('T')[0] ?? '')
+              : String(r.trade_date).slice(0, 10),
+          cumulativePnL: Number(r.cumulative_pnl),
+          dailyPnL: Number(r.daily_pnl),
+          totalAUM: Number(r.total_aum),
+        }));
+      }
+    }
+
+    return this.generatePnLHistorySync(portfolioId, days);
+  }
+
+  private generateVarHistorySync(
+    portfolioId: string,
+    expanded: ReturnType<DynamicPortfolioService['buildExpandedHoldingsSync']>
+  ) {
     const seed = getPortfolioSeed(portfolioId);
     const rng = mulberry32(seed * 131 + 98765);
+    const techMV = expanded.holdings
+      .filter((h) => h.sector === 'TECHNOLOGY')
+      .reduce((sum, h) => sum + h.marketValue, 0);
+    const techShare = techMV / (expanded.totalMarketValue || 1);
+    const dailyVol = +(0.0095 + techShare * 0.008).toFixed(4);
+    const var95Percent = +(-1.645 * dailyVol * 100).toFixed(2);
+    const var99Percent = +(-2.326 * dailyVol * 100).toFixed(2);
 
-    // Group exposures by sector
+    const points: RiskAnalyticsResponse['varHistory'] = [];
+    const now = new Date();
+    for (let i = 100; i >= 0; i--) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - i);
+      if (d.getDay() === 0 || d.getDay() === 6) continue;
+      const ret = (rng() - 0.49) * 2.8 * (dailyVol / 0.012);
+      points.push({
+        dateStr: d.toISOString().split('T')[0] ?? '',
+        dailyReturnPercent: +ret.toFixed(2),
+        var95Percent,
+        var99Percent,
+        isBreach95: ret < var95Percent,
+        isBreach99: ret < var99Percent,
+      });
+    }
+    return points;
+  }
+
+  private computeRiskAnalyticsFromHoldings(
+    portfolioId: string,
+    expanded: ReturnType<DynamicPortfolioService['buildExpandedHoldingsSync']>,
+    dbVarHistory?: RiskAnalyticsResponse['varHistory']
+  ): RiskAnalyticsResponse {
+    const { holdings, totalMarketValue, totalAUM, cashBalance } = expanded;
+    const seed = getPortfolioSeed(portfolioId);
+
     const sectorTotals = new Map<string, number>();
     const classTotals = new Map<InstrumentAssetClass, number>();
     for (const h of holdings) {
@@ -647,7 +1160,6 @@ export class DynamicPortfolioService {
         weight: +h.weightPercent.toFixed(2),
       }));
 
-    // Daily portfolio volatility slightly adjusted per portfolio composition
     const techShare = (sectorTotals.get('TECHNOLOGY') ?? 0) / denom;
     const dailyVol = +(0.0095 + techShare * 0.008).toFixed(4);
     const annualizedVolatility = +(dailyVol * Math.sqrt(252)).toFixed(3);
@@ -656,7 +1168,6 @@ export class DynamicPortfolioService {
     const expectedShortfall95 = Math.round(parametricVaR95 * 1.28);
     const portfolioBeta = +(0.88 + techShare * 0.55).toFixed(2);
 
-    // Correlation matrix lightly jittered per portfolio seed
     const matrix = BASE_CORRELATION_MATRIX.map((row, r) =>
       row.map((val, c) => {
         if (r === c) return 1.0;
@@ -665,28 +1176,11 @@ export class DynamicPortfolioService {
       })
     );
 
-    // Historical VaR backtesting log (100 trading days)
-    const varHistory: RiskAnalyticsResponse['varHistory'] = [];
-    const now = new Date();
-    const var95Percent = +(-1.645 * dailyVol * 100).toFixed(2);
-    const var99Percent = +(-2.326 * dailyVol * 100).toFixed(2);
+    const varHistory =
+      dbVarHistory && dbVarHistory.length > 0
+        ? dbVarHistory
+        : this.generateVarHistorySync(portfolioId, expanded);
 
-    for (let i = 100; i >= 0; i--) {
-      const d = new Date(now);
-      d.setDate(d.getDate() - i);
-      if (d.getDay() === 0 || d.getDay() === 6) continue;
-      const ret = (rng() - 0.49) * 2.8 * (dailyVol / 0.012);
-      varHistory.push({
-        dateStr: d.toISOString().split('T')[0] ?? '',
-        dailyReturnPercent: +ret.toFixed(2),
-        var95Percent,
-        var99Percent,
-        isBreach95: ret < var95Percent,
-        isBreach99: ret < var99Percent,
-      });
-    }
-
-    // Stress scenarios computed dynamically against actual live portfolio market value
     const stressScenarios: RiskAnalyticsResponse['stressScenarios'] = [
       {
         name: '2008 GFC Repeat Scenario',
@@ -739,27 +1233,59 @@ export class DynamicPortfolioService {
     };
   }
 
-  public getRules(portfolioId?: string): RiskLimitRule[] {
-    const targetPort = portfolioId || 'port_global_alpha_01';
-    const risk = this.getRiskAnalytics(targetPort);
+  public async getRiskAnalytics(portfolioId: string): Promise<RiskAnalyticsResponse> {
+    const expanded = await this.getExpandedHoldings(portfolioId, 500);
+    let dbVarHistory: RiskAnalyticsResponse['varHistory'] | undefined;
+
+    if (this.isDbReady() && this.db) {
+      const res = await this.db.query<{
+        trade_date: Date | string;
+        daily_return_percent: string;
+        var95_percent: string;
+        var99_percent: string;
+        is_breach_95: boolean;
+        is_breach_99: boolean;
+      }>(
+        `SELECT trade_date, daily_return_percent, var95_percent, var99_percent, is_breach_95, is_breach_99
+         FROM bff_var_history
+         WHERE portfolio_id = $1
+         ORDER BY trade_date ASC`,
+        [portfolioId]
+      );
+
+      if (res.rows.length > 0) {
+        dbVarHistory = res.rows.map((r) => ({
+          dateStr:
+            r.trade_date instanceof Date
+              ? (r.trade_date.toISOString().split('T')[0] ?? '')
+              : String(r.trade_date).slice(0, 10),
+          dailyReturnPercent: Number(r.daily_return_percent),
+          var95Percent: Number(r.var95_percent),
+          var99Percent: Number(r.var99_percent),
+          isBreach95: r.is_breach_95,
+          isBreach99: r.is_breach_99,
+        }));
+      }
+    }
+
+    return this.computeRiskAnalyticsFromHoldings(portfolioId, expanded, dbVarHistory);
+  }
+
+  private enrichRulesWithLiveMetrics(
+    rawRules: Array<Omit<RiskLimitRule, 'currentValue' | 'status'>>,
+    expanded: ReturnType<DynamicPortfolioService['buildExpandedHoldingsSync']>,
+    risk: RiskAnalyticsResponse
+  ): RiskLimitRule[] {
     const techExposure =
       risk.sectorExposures.find((s) => s.name === 'Technology')?.portfolioWeight ?? 0;
     const topAssetWeight = risk.topHoldings[0]?.weight ?? 0;
     const dailyDrawdown = Math.max(
       0,
-      +(
-        ((-this.getExpandedHoldings(targetPort, 500).totalDailyChange || 0) /
-          (risk.marketValue || 1)) *
-        100
-      ).toFixed(2)
+      +(((-expanded.totalDailyChange || 0) / (risk.marketValue || 1)) * 100).toFixed(2)
     );
 
-    const results: RiskLimitRule[] = [];
-    for (const rule of this.rules.values()) {
-      if (portfolioId && rule.portfolioId !== portfolioId && rule.portfolioId !== 'ALL') {
-        // Still compute live metrics so switching portfolios always shows active policies
-      }
-      let currentValue = rule.currentValue;
+    return rawRules.map((rule) => {
+      let currentValue = 0;
       switch (rule.type) {
         case 'MAX_SECTOR_EXPOSURE':
           currentValue = +techExposure.toFixed(1);
@@ -782,23 +1308,58 @@ export class DynamicPortfolioService {
             ? 'NEAR_THRESHOLD'
             : 'NORMAL';
 
-      results.push({ ...rule, currentValue, status });
-    }
-    return results;
+      return { ...rule, currentValue, status };
+    });
   }
 
-  public createRule(input: {
+  public async getRules(portfolioId?: string): Promise<RiskLimitRule[]> {
+    const targetPort = portfolioId || 'port_global_alpha_01';
+    const expanded = await this.getExpandedHoldings(targetPort, 500);
+    const risk = this.computeRiskAnalyticsFromHoldings(targetPort, expanded);
+
+    if (this.isDbReady() && this.db) {
+      const res = await this.db.query<{
+        id: string;
+        portfolio_id: string;
+        name: string;
+        type: RiskLimitRule['type'];
+        target: string;
+        threshold: string;
+        unit: string;
+      }>(
+        `SELECT id, portfolio_id, name, type, target, threshold, unit
+         FROM bff_risk_limit_rules
+         ORDER BY created_at ASC, id ASC`
+      );
+
+      const rawRules = res.rows.map((r) => ({
+        id: r.id,
+        portfolioId: r.portfolio_id,
+        name: r.name,
+        type: r.type,
+        target: r.target,
+        threshold: Number(r.threshold),
+        unit: r.unit,
+      }));
+      return this.enrichRulesWithLiveMetrics(rawRules, expanded, risk);
+    }
+
+    return this.enrichRulesWithLiveMetrics(Array.from(this.memRules.values()), expanded, risk);
+  }
+
+  public async createRule(input: {
     portfolioId?: string;
     name: string;
     type: RiskLimitRule['type'];
     target: string;
     threshold: number;
-  }): RiskLimitRule {
+  }): Promise<RiskLimitRule> {
     const id = `lim_${Date.now()}`;
+    const portfolioId = input.portfolioId || 'port_global_alpha_01';
     const unit = input.type === 'VAR_95_THRESHOLD' ? '$' : '%';
     const rule: RiskLimitRule = {
       id,
-      portfolioId: input.portfolioId || 'port_global_alpha_01',
+      portfolioId,
       name: input.name,
       type: input.type,
       target: input.target || 'PORTFOLIO',
@@ -807,15 +1368,58 @@ export class DynamicPortfolioService {
       currentValue: 0,
       status: 'NORMAL',
     };
-    this.rules.set(id, rule);
-    return this.getRules(rule.portfolioId).find((r) => r.id === id) || rule;
+
+    if (this.isDbReady() && this.db) {
+      await this.db.query(
+        `INSERT INTO bff_risk_limit_rules (id, portfolio_id, name, type, target, threshold, unit)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [rule.id, rule.portfolioId, rule.name, rule.type, rule.target, rule.threshold, rule.unit]
+      );
+    } else {
+      this.memRules.set(id, rule);
+    }
+
+    const rules = await this.getRules(portfolioId);
+    return rules.find((r) => r.id === id) || rule;
   }
 
-  public updateRule(
+  public async updateRule(
     id: string,
     input: Partial<Pick<RiskLimitRule, 'name' | 'type' | 'target' | 'threshold'>>
-  ): RiskLimitRule | undefined {
-    const existing = this.rules.get(id);
+  ): Promise<RiskLimitRule | undefined> {
+    if (this.isDbReady() && this.db) {
+      const existingRes = await this.db.query<{
+        id: string;
+        portfolio_id: string;
+        name: string;
+        type: RiskLimitRule['type'];
+        target: string;
+        threshold: string;
+      }>(
+        'SELECT id, portfolio_id, name, type, target, threshold FROM bff_risk_limit_rules WHERE id = $1',
+        [id]
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) return undefined;
+
+      const nextName = input.name ?? existing.name;
+      const nextType = input.type ?? existing.type;
+      const nextTarget = input.target ?? existing.target;
+      const nextThreshold = input.threshold ?? Number(existing.threshold);
+      const nextUnit = nextType === 'VAR_95_THRESHOLD' ? '$' : '%';
+
+      await this.db.query(
+        `UPDATE bff_risk_limit_rules
+         SET name = $2, type = $3, target = $4, threshold = $5, unit = $6, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1`,
+        [id, nextName, nextType, nextTarget, nextThreshold, nextUnit]
+      );
+
+      const rules = await this.getRules(existing.portfolio_id);
+      return rules.find((r) => r.id === id);
+    }
+
+    const existing = this.memRules.get(id);
     if (!existing) return undefined;
     const nextType = input.type ?? existing.type;
     const updated: RiskLimitRule = {
@@ -824,44 +1428,201 @@ export class DynamicPortfolioService {
       type: nextType,
       unit: nextType === 'VAR_95_THRESHOLD' ? '$' : '%',
     };
-    this.rules.set(id, updated);
-    return this.getRules(updated.portfolioId).find((r) => r.id === id) || updated;
+    this.memRules.set(id, updated);
+    const rules = await this.getRules(updated.portfolioId);
+    return rules.find((r) => r.id === id) || updated;
   }
 
-  public deleteRule(id: string): boolean {
-    return this.rules.delete(id);
+  public async deleteRule(id: string): Promise<boolean> {
+    if (this.isDbReady() && this.db) {
+      const res = await this.db.query('DELETE FROM bff_risk_limit_rules WHERE id = $1', [id]);
+      return (res.rowCount ?? 0) > 0;
+    }
+    return this.memRules.delete(id);
   }
 
-  public getAlertsFeed(portfolioId?: string): AlertFeedItem[] {
-    const list = Array.from(this.alerts.values());
+  public async getAlertsFeed(portfolioId?: string): Promise<AlertFeedItem[]> {
+    if (this.isDbReady() && this.db) {
+      const res = await this.db.query<{
+        id: string;
+        portfolio_id: string;
+        severity: AlertFeedItem['severity'];
+        title: string;
+        message: string;
+        current_value: string;
+        threshold_value: string;
+        unit: string;
+        triggered_at: string;
+        acknowledged: boolean;
+        acknowledged_by: string | null;
+        acknowledged_at: Date | null;
+      }>(
+        `SELECT id, portfolio_id, severity, title, message, current_value, threshold_value, unit,
+                triggered_at, acknowledged, acknowledged_by, acknowledged_at
+         FROM bff_alerts
+         ORDER BY acknowledged ASC, created_at DESC`
+      );
+
+      const list: AlertFeedItem[] = res.rows.map((r) => ({
+        id: r.id,
+        portfolioId: r.portfolio_id,
+        severity: r.severity,
+        title: r.title,
+        message: r.message,
+        currentValue: Number(r.current_value),
+        thresholdValue: Number(r.threshold_value),
+        unit: r.unit,
+        triggeredAt: r.triggered_at,
+        acknowledged: r.acknowledged,
+        acknowledgedBy: r.acknowledged_by ?? undefined,
+        acknowledgedAt: r.acknowledged_at ? r.acknowledged_at.toISOString() : undefined,
+      }));
+
+      if (!portfolioId || portfolioId === 'ALL') return list;
+      const filtered = list.filter((a) => a.portfolioId === portfolioId);
+      return filtered.length > 0 ? filtered : list;
+    }
+
+    const list = Array.from(this.memAlerts.values());
     if (!portfolioId || portfolioId === 'ALL') return list;
     const filtered = list.filter((a) => a.portfolioId === portfolioId);
     return filtered.length > 0 ? filtered : list;
   }
 
-  public acknowledgeAlert(id: string, acknowledgedBy = 'Lead PM'): AlertFeedItem | undefined {
-    const alert = this.alerts.get(id);
+  public async acknowledgeAlert(
+    id: string,
+    acknowledgedBy = 'Lead PM'
+  ): Promise<AlertFeedItem | undefined> {
+    const nowIso = new Date().toISOString();
+    if (this.isDbReady() && this.db) {
+      const res = await this.db.query<{
+        id: string;
+        portfolio_id: string;
+        severity: AlertFeedItem['severity'];
+        title: string;
+        message: string;
+        current_value: string;
+        threshold_value: string;
+        unit: string;
+        triggered_at: string;
+        acknowledged: boolean;
+        acknowledged_by: string | null;
+        acknowledged_at: Date | null;
+      }>(
+        `UPDATE bff_alerts
+         SET acknowledged = TRUE, acknowledged_by = $2, acknowledged_at = $3
+         WHERE id = $1
+         RETURNING id, portfolio_id, severity, title, message, current_value, threshold_value, unit,
+                   triggered_at, acknowledged, acknowledged_by, acknowledged_at`,
+        [id, acknowledgedBy, nowIso]
+      );
+      const r = res.rows[0];
+      if (!r) return undefined;
+      return {
+        id: r.id,
+        portfolioId: r.portfolio_id,
+        severity: r.severity,
+        title: r.title,
+        message: r.message,
+        currentValue: Number(r.current_value),
+        thresholdValue: Number(r.threshold_value),
+        unit: r.unit,
+        triggeredAt: r.triggered_at,
+        acknowledged: r.acknowledged,
+        acknowledgedBy: r.acknowledged_by ?? undefined,
+        acknowledgedAt: r.acknowledged_at ? r.acknowledged_at.toISOString() : undefined,
+      };
+    }
+
+    const alert = this.memAlerts.get(id);
     if (!alert) return undefined;
     alert.acknowledged = true;
     alert.acknowledgedBy = acknowledgedBy;
-    alert.acknowledgedAt = new Date().toISOString();
+    alert.acknowledgedAt = nowIso;
     return alert;
   }
 
-  public acknowledgeAllAlerts(portfolioId?: string, acknowledgedBy = 'Lead PM'): AlertFeedItem[] {
-    const now = new Date().toISOString();
-    for (const alert of this.alerts.values()) {
+  public async acknowledgeAllAlerts(
+    portfolioId?: string,
+    acknowledgedBy = 'Lead PM'
+  ): Promise<AlertFeedItem[]> {
+    const nowIso = new Date().toISOString();
+    if (this.isDbReady() && this.db) {
+      if (portfolioId && portfolioId !== 'ALL') {
+        await this.db.query(
+          `UPDATE bff_alerts
+           SET acknowledged = TRUE, acknowledged_by = $2, acknowledged_at = $3
+           WHERE portfolio_id = $1`,
+          [portfolioId, acknowledgedBy, nowIso]
+        );
+      } else {
+        await this.db.query(
+          `UPDATE bff_alerts
+           SET acknowledged = TRUE, acknowledged_by = $1, acknowledged_at = $2`,
+          [acknowledgedBy, nowIso]
+        );
+      }
+      return this.getAlertsFeed(portfolioId);
+    }
+
+    for (const alert of this.memAlerts.values()) {
       if (!portfolioId || portfolioId === 'ALL' || alert.portfolioId === portfolioId) {
         alert.acknowledged = true;
         alert.acknowledgedBy = acknowledgedBy;
-        alert.acknowledgedAt = now;
+        alert.acknowledgedAt = nowIso;
       }
     }
     return this.getAlertsFeed(portfolioId);
   }
 
-  public getAuditLogs(portfolioId?: string): AuditRecord[] {
-    if (!portfolioId || portfolioId === 'ALL') return this.auditLogs;
-    return this.auditLogs.filter((l) => l.portfolioId === portfolioId);
+  public async getAuditLogs(portfolioId?: string): Promise<AuditRecord[]> {
+    if (this.isDbReady() && this.db) {
+      const res =
+        portfolioId && portfolioId !== 'ALL'
+          ? await this.db.query<{
+              id: string;
+              portfolio_id: string;
+              policy_name: string;
+              triggered_at: string;
+              resolved_at: string;
+              peak_value: string;
+              limit_threshold: string;
+              outcome: AuditRecord['outcome'];
+            }>(
+              `SELECT id, portfolio_id, policy_name, triggered_at, resolved_at, peak_value, limit_threshold, outcome
+               FROM bff_alert_audit_logs
+               WHERE portfolio_id = $1
+               ORDER BY created_at DESC`,
+              [portfolioId]
+            )
+          : await this.db.query<{
+              id: string;
+              portfolio_id: string;
+              policy_name: string;
+              triggered_at: string;
+              resolved_at: string;
+              peak_value: string;
+              limit_threshold: string;
+              outcome: AuditRecord['outcome'];
+            }>(
+              `SELECT id, portfolio_id, policy_name, triggered_at, resolved_at, peak_value, limit_threshold, outcome
+               FROM bff_alert_audit_logs
+               ORDER BY created_at DESC`
+            );
+
+      return res.rows.map((r) => ({
+        id: r.id,
+        portfolioId: r.portfolio_id,
+        policyName: r.policy_name,
+        triggeredAt: r.triggered_at,
+        resolvedAt: r.resolved_at,
+        peakValue: r.peak_value,
+        limitThreshold: r.limit_threshold,
+        outcome: r.outcome,
+      }));
+    }
+
+    if (!portfolioId || portfolioId === 'ALL') return this.memAuditLogs;
+    return this.memAuditLogs.filter((l) => l.portfolioId === portfolioId);
   }
 }

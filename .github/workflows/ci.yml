@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Java 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -59,7 +59,7 @@ jobs:
 
       - name: Verify Core API Unit, Integration & Math Tests
         working-directory: services/core-api
-        run: ./mvnw clean test
+        run: mvn -B clean test
 
       - name: Enforce JaCoCo Instruction Coverage (>=80%)
         working-directory: services/core-api
@@ -138,6 +138,8 @@ jobs:
         run: pnpm exec playwright test
         env:
           VITE_BASE: /
+          API_RATE_LIMIT_MAX: '2000'
+          POSTGRES_ENABLED: 'false'
 
       - name: Upload Playwright Test Report Artifact
         if: always()
